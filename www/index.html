@@ -131,9 +131,28 @@
   #lightbox.on{display:grid}
   #lightbox img{max-width:100%;max-height:100%;border-radius:10px}
   .scrollbar::-webkit-scrollbar{width:6px}
+
+  /* ---------- security ---------- */
+  #lockScreen{position:fixed;inset:0;z-index:100;background:var(--bg);display:none;flex-direction:column;
+    align-items:center;justify-content:center;gap:14px;padding:24px}
+  #lockScreen.on{display:flex}
+  #lockScreen .logoBig{width:64px;height:64px;border-radius:20px;display:grid;place-items:center;font-size:2rem;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 0 32px rgba(91,140,255,.4)}
+  #lockScreen h2{margin:4px 0;font-size:1.25rem}
+  #lockScreen input{max-width:240px;text-align:center;font-size:1.4rem;letter-spacing:.25em;padding:13px}
+  #lockScreen button{max-width:240px;width:100%}
+  #lockStatus{color:var(--err);font-size:.78rem;min-height:1.1em}
 </style>
 </head>
 <body>
+<div id="lockScreen">
+  <div class="logoBig">🔒</div>
+  <h2 id="lockTitle">Hermes Chat</h2>
+  <div class="hint" id="lockHint">Masukkan PIN untuk membuka</div>
+  <input id="pinInput" type="password" inputmode="numeric" maxlength="12" placeholder="PIN" autocomplete="off">
+  <button class="btn" id="lockBtn" onclick="handlePin()">Buka</button>
+  <div id="lockStatus"></div>
+</div>
 <div id="app">
 
   <!-- ================= SETUP ================= -->
@@ -223,11 +242,36 @@
 <script>
   const CFG='hermes_cfg', SS='hermes_sessions', SA='hermes_active', SK='hermes_skills';
   const $=id=>document.getElementById(id);
-  const cfg=()=>JSON.parse(localStorage.getItem(CFG)||'{}');
-  const saveCfg=c=>localStorage.setItem(CFG,JSON.stringify(c));
+  /* ---------- security: PIN gate + encrypted storage ---------- */
+  const PIN_KEY='hermes_pin_hash', CFG_ENC='hermes_cfg_enc', PROF_ENC='hermes_profiles_enc';
+  let memCfg=null, memProfiles=null, sessionPin=null, lockTimer=null;
+
+  async function sha256hex(t){
+    const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t));
+    return [...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  async function deriveAes(pin,salt){
+    const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pin),'PBKDF2',false,['deriveKey']);
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:120000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  }
+  async function encObj(obj,pin){
+    const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+    const key=await deriveAes(pin,salt);
+    const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(obj))));
+    const buf=new Uint8Array(28+ct.length);buf.set(salt,0);buf.set(iv,16);buf.set(ct,28);
+    return btoa(String.fromCharCode(...buf));
+  }
+  async function decObj(b64,pin){
+    const d=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+    const key=await deriveAes(pin,d.slice(0,16));
+    const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:d.slice(16,28)},key,d.slice(28));
+    return JSON.parse(new TextDecoder().decode(pt));
+  }
+  const cfg=()=>memCfg||{};
+  function saveCfg(c){memCfg=c;if(sessionPin)encObj(c,sessionPin).then(e=>localStorage.setItem(CFG_ENC,e)).catch(()=>{});}
   const PR='hermes_profiles';
-  const profiles=()=>JSON.parse(localStorage.getItem(PR)||'[]');
-  const saveProfiles=p=>localStorage.setItem(PR,JSON.stringify(p));
+  const profiles=()=>memProfiles||[];
+  function saveProfiles(p){memProfiles=p;if(sessionPin)encObj(p,sessionPin).then(e=>localStorage.setItem(PROF_ENC,e)).catch(()=>{});}
   function renderProfiles(){
     const sel=$('profileSel');sel.innerHTML='';
     const ps=profiles();
@@ -246,7 +290,7 @@
   }
   function deleteProfile(){
     const name=$('profileSel').value;const ps=profiles();if(ps.length<=1){alert('Setidaknya simpan satu profil');return}
-    localStorage.setItem(PR,JSON.stringify(ps.filter(x=>x.name!==name)));renderProfiles();
+    saveProfiles(ps.filter(x=>x.name!==name));renderProfiles();
   }
 
   const skills=()=>JSON.parse(localStorage.getItem(SK)||'[]');
@@ -565,27 +609,51 @@
     $('modelPill').textContent=cfg().model?cfg().model+(n?' · '+n+' skill':''):'—';
   }
 
+    /* ---------- auto-lock ---------- */
+  function resetLockTimer(){
+    if(!sessionPin)return;
+    clearTimeout(lockTimer);
+    lockTimer=setTimeout(lockApp,5*60*1000);
+  }
+  function lockApp(){
+    if(!sessionPin)return;
+    sessionPin=null;memCfg=null;memProfiles=null;
+    clearTimeout(lockTimer);
+    $('pinInput').value='';$('lockStatus').textContent='';
+    $('lockTitle').textContent='Hermes Chat';
+    $('lockHint').textContent='Masukkan PIN untuk membuka';
+    $('lockBtn').textContent='Buka';
+    $('lockScreen').style.display='flex';
+  }
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)lockApp();else resetLockTimer();});
+  ['touchstart','keydown'].forEach(ev=>document.addEventListener(ev,resetLockTimer,{passive:true}));
+  $('pinInput').addEventListener('keydown',e=>{if(e.key==='Enter')$('lockBtn').click()});
+
   /* ---------- init ---------- */
-  (function(){
-    const c=cfg();
+  async function initApp(){
+    let c={};
+    if(sessionPin){
+      try{
+        const cfgEnc=localStorage.getItem(CFG_ENC);
+        c=await decObj(cfgEnc,sessionPin);
+      }catch(e){c={}}
+    }else{
+      c=JSON.parse(localStorage.getItem(CFG)||'{}');
+    }
     if(c.baseUrl)$('baseUrl').value=c.baseUrl;
     if(c.apiKey)$('apiKey').value=c.apiKey;
     if(c.model)$('model').value=c.model;
-
-    // migrasi history lama -> session
     if(c.history&&c.history.length&&!sessions().length){
-      saveSessions([{id:'s'+Date.now(),title:(c.history.find(m=>m.role==='user')||{}).content?.slice(0,42)||'Riwayat lama',ts:Date.now(),messages:c.history.map(m=>({...m,ts:Date.now()}))}]);
-      delete c.history;saveCfg(c);
+      saveSessions([{id:'s'+Date.now(),title:(c.history.find(m=>m.role==='user')||{}).content?.slice(0,42)||'Riwayat lama',ts:Date.now(),messages:c.history.map(m=>({...m,ts:Date.now()}))}]);delete c.history;saveCfg(c);
     }
     if(!activeId()&&sessions().length)setActive(sessions()[0].id);
-
     show('setup');renderSkills();renderProfiles();
     if(!profiles().length){
       const def={name:'Default',baseUrl:cfg().baseUrl||'',apiKey:cfg().apiKey||'',model:cfg().model||''};
       saveProfiles([def]);localStorage.setItem('hermes_profile','Default');renderProfiles();
     }
     if(c.baseUrl&&c.apiKey)detectModels(false);
-
+    resetLockTimer();
     $('baseUrl').addEventListener('change',()=>detectModels(false));
     $('apiKey').addEventListener('change',()=>detectModels(false));
     $('profileSel').addEventListener('change',applyProfileFromSel);
@@ -594,7 +662,22 @@
     inp.addEventListener('input',()=>{autoGrow(inp);updateSendBtn()});
     inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
     updateSendBtn();
-  })();
+  }
+  (async function boot(){
+      const pinHash=localStorage.getItem(PIN_KEY);
+      if(!pinHash){
+        $('lockScreen').style.display='flex';
+        $('lockTitle').textContent='Buat PIN';
+        $('lockHint').textContent='Buat PIN 4‑8 digit untuk mengunci aplikasi';
+        $('lockBtn').textContent='Simpan PIN';
+        $('lockBtn').onclick=async()=>{const pin=$('pinInput').value.trim();if(pin.length<4){$('lockStatus').textContent='PIN minimal 4 digit';$('pinInput').focus();return}localStorage.setItem(PIN_KEY,await sha256hex(pin));$('lockScreen').style.display='none';initApp();};return;
+      }
+      $('lockScreen').style.display='flex';
+      $('lockTitle').textContent='Hermes Chat';
+      $('lockHint').textContent='Masukkan PIN untuk membuka';
+      $('lockBtn').textContent='Buka';
+      $('lockBtn').onclick=async()=>{const pin=$('pinInput').value.trim();if(pin.length>=4&&await sha256hex(pin)===pinHash){sessionPin=pin;$('pinInput').value='';$('lockStatus').textContent='';$('lockScreen').style.display='none';initApp();}else{$('lockStatus').textContent='PIN salah';$('pinInput').focus()}};
+    })();
 </script>
 </body>
 </html>
