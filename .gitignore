@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Capacitor Android project — generated each build, not stored in repo
+android/
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+
+# Logs
+*.log

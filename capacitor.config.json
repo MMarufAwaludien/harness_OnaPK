@@ -1,0 +1,13 @@
+{
+  "appId": "com.glennz.hermesclone",
+  "appName": "Hermes Clone",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

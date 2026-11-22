@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hermes Clone – Chat 9Router</title>
+  <style>
+    body{margin:0;padding:0;background:#0d0d0d;color:#e0e0e0;font-family:-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;overflow:hidden}
+    #page{height:100vh;display:flex;flex-direction:column}
+    #setup,#chat{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;gap:8px;padding:12px;box-sizing:border-box;background:#0d0d0d;color:#e0e0e0}
+    .row{display:flex;gap:6px;align-items:center}
+    input,select{flex:1;padding:8px 10px;border:none;border-radius:6px;background:#1a1a1a;color:#e0e0e0;font-size:1rem}
+    button{padding:8px 12px;border:none;border-radius:6px;background:#1d7dff;color:#fff;font-weight:600;cursor:pointer}
+    button:disabled{background:#555;cursor:not-allowed}
+    #messages{flex:1;overflow:auto;padding:8px;background:#0a0a0a;border-radius:8px;color:#d0d0d0;scroll-behavior:smooth}
+    .msg{margin:6px 0;max-width:80%;padding:8px 10px;border-radius:8px;clear:both;word-break:break-word;white-space:pre-wrap}
+    .user{background:#1e90ff;color:#fff;float:right;clear:right}
+    .bot{background:#2a2a2a;color:#fff;float:left;clear:left}
+    .system{background:#555;color:#fff;margin:8px auto;text-align:center;padding:6px 10px;border-radius:6px;font-size:.85rem;float:none}
+    #statusLine{font-size:.85rem;color:#9ad}
+    #detailLine{font-size:.72rem;color:#777;white-space:pre-wrap;overflow-wrap:break-word}
+    .hint{font-size:.75rem;color:#777}
+  </style>
+</head>
+<body>
+  <div id="page">
+    <div id="setup">
+      <h3>Setup 9Router</h3>
+      <div class="row"><label style="width:78px">Base URL</label><input id="baseUrl" placeholder="https://9router-production-eb35.up.railway.app/v1"></div>
+      <div class="row"><label style="width:78px">API Key</label><input id="apiKey" type="password" placeholder="sk-…"></div>
+      <div class="row"><label style="width:78px">Model</label>
+        <input id="model" list="models" placeholder="deteksi otomatis">
+        <datalist id="models"></datalist>
+      </div>
+      <div class="row"><button onclick="detectModels(true)" style="flex:1">Deteksi Model</button><button onclick="startChat()" id="startBtn" disabled style="flex:1">Mulai Chat</button></div>
+      <div id="statusLine">Isi Base URL + API Key, lalu klik Deteksi Model.</div>
+      <div id="detailLine"></div>
+      <div class="hint">Deteksi gagal? Ketik nama model manual. Di browser fetch diblokir CORS — uji di APK/emulator.</div>
+    </div>
+
+    <div id="chat">
+      <div id="messages"></div>
+      <div class="row"><input id="userInput" placeholder="Ketik pesan..."><button onclick="send()">Kirim</button></div>
+      <button onclick="clearChat()" style="background:#333;position:absolute;bottom:12px;right:12px">Bersihkan</button>
+    </div>
+  </div>
+
+  <script>
+    const KEY='hermes_cfg';
+    const load=()=>JSON.parse(localStorage.getItem(KEY)||'{}');
+    const store=c=>localStorage.setItem(KEY,JSON.stringify(c));
+    const $=id=>document.getElementById(id);
+    function show(s){$('setup').style.display=s==='setup'?'flex':'none';$('chat').style.display=s==='chat'?'flex':'none'}
+    function status(t){$('statusLine').textContent=t}
+    function detail(t){$('detailLine').textContent=t}
+    function msg(text,cls){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;$('messages').appendChild(d);$('messages').scrollTop=$('messages').scrollHeight}
+
+    // Native HTTP (CapacitorHttp) bila ada -> bebas CORS; fallback fetch untuk browser.
+    async function api(path,method,body){
+      const c=load();
+      const url=c.baseUrl.replace(/\/+$/,'')+path;
+      const headers={'Content-Type':'application/json',Authorization:'Bearer '+c.apiKey,'X-API-Key':c.apiKey};
+      const cap=window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp;
+      if(cap){
+        const res=await cap.request({method,url,headers,data:body?JSON.stringify(body):undefined});
+        if(res.status>=400) throw new Error('HTTP '+res.status+' '+(typeof res.data==='string'?res.data:JSON.stringify(res.data)).slice(0,160));
+        return typeof res.data==='string'?(res.data?JSON.parse(res.data):{}):res.data;
+      }
+      const r=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});
+      const txt=await r.text();
+      if(!r.ok) throw new Error('HTTP '+r.status+' '+txt.slice(0,160));
+      return txt?JSON.parse(txt):{};
+    }
+
+    // Deteksi model otomatis: cukup baseUrl + apiKey valid, model terisi sendiri.
+    // Ekstrak nama model dari berbagai bentuk respons router (data[], models[], string[], dsb).
+    function extractModels(j){
+      const src=Array.isArray(j)?j:(j.data||j.models||j.result||j.list||j.choices||[]);
+      return (src||[]).map(m=>typeof m==='string'?m:(m.id||m.name||m.model||m.model_name||m.slug)).filter(Boolean);
+    }
+
+    async function detectModels(manual){
+      const c=load();
+      c.baseUrl=$('baseUrl').value.trim();
+      c.apiKey=$('apiKey').value.trim();
+      store(c);
+      if(!c.baseUrl||!c.apiKey){status('Isi Base URL dan API Key dulu.');detail('');$('startBtn').disabled=true;return}
+      status('Mendeteksi model…');detail('');$('startBtn').disabled=true;
+      try{
+        const j=await api('/models','GET');
+        const list=extractModels(j);
+        if(!list.length) throw new Error('Daftar model kosong: '+JSON.stringify(j).slice(0,160));
+        const dl=$('models');dl.innerHTML='';
+        list.forEach(id=>{const o=document.createElement('option');o.value=id;o.textContent=id;dl.appendChild(o)});
+        const inp=$('model');
+        if(!list.includes(c.model)) c.model=list[0];
+        inp.value=c.model;store(c);
+        $('startBtn').disabled=false;
+        status('OK — '+list.length+' model terdeteksi. Aktif: '+c.model);
+        detail('Raw /models: '+JSON.stringify(j).slice(0,220));
+      }catch(e){
+        const inApk=!!(window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp);
+        status('Deteksi gagal: '+(inApk?e.message.split('\n')[0]:'browser diblokir CORS — uji di APK/emulator'));
+        detail(inApk?'Ketik nama model manual lalu klik Mulai Chat.':'Error asli: '+e.message);
+        $('startBtn').disabled=false;
+      }
+    }
+
+    function startChat(){
+      const c=load();const m=$('model').value.trim();
+      if(!c.baseUrl||!c.apiKey||!m){alert('Isi Base URL, API Key dan model dulu');return}
+      c.model=m;store(c);show('chat');renderHistory();$('userInput').focus();
+    }
+    function renderHistory(){const c=load();$('messages').innerHTML='';(c.history||[]).forEach(m=>msg(m.content,m.role==='user'?'user':'bot'))}
+    function push(role,content){const c=load();c.history=c.history||[];c.history.push({role,content});store(c)}
+
+    async function send(){
+      const txt=$('userInput').value.trim();if(!txt)return;
+      const c=load();
+      msg(txt,'user');push('user',txt);$('userInput').value='';
+      const bubble=document.createElement('div');bubble.className='msg bot';bubble.textContent='…';$('messages').appendChild(bubble);$('messages').scrollTop=$('messages').scrollHeight;
+      try{
+        const j=await api('/chat/completions','POST',{model:c.model,messages:c.history,stream:false});
+        const content=(j.choices&&j.choices[0]&&((j.choices[0].message&&j.choices[0].message.content)||(j.choices[0].delta&&j.choices[0].delta.content)))||'(kosong)';
+        bubble.textContent=content;push('assistant',content);
+      }catch(e){
+        const inApk=!!(window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp);
+        bubble.className='msg system';bubble.textContent='❌ '+e.message+(inApk?'':'\n(browser: CORS diblokir — coba di APK)');
+      }
+      $('messages').scrollTop=$('messages').scrollHeight;
+    }
+    function clearChat(){const c=load();c.history=[];store(c);$('messages').innerHTML=''}
+
+    // ---- init: auto-deteksi saat halaman dibuka ----
+    (function(){
+      const c=load();
+      if(c.baseUrl)$('baseUrl').value=c.baseUrl;
+      if(c.apiKey)$('apiKey').value=c.apiKey;
+      if(c.model)$('model').value=c.model;
+      show('setup');
+      if(c.baseUrl&&c.apiKey)detectModels(false);
+      $('baseUrl').addEventListener('change',()=>detectModels(false));
+      $('apiKey').addEventListener('change',()=>detectModels(false));
+    })();
+  </script>
+</body>
+</html>
