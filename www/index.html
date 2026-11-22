@@ -147,6 +147,11 @@
       <div class="field"><label>Base URL</label><input id="baseUrl" placeholder="https://…/v1"></div>
       <div class="field"><label>API Key</label><input id="apiKey" type="password" placeholder="sk-…"></div>
       <div class="field"><label>Model</label><input id="model" list="models" placeholder="deteksi otomatis"><datalist id="models"></datalist></div>
+      <div class="field"><label>Profil</label><select id="profileSel" onchange="applyProfileFromSel()"></select></div>
+      <div style="display:flex;gap:8px">
+        <button class="btn ghost mini" onclick="newProfile()">+ Profil baru</button>
+        <button class="btn ghost mini danger" onclick="deleteProfile()">Hapus profil</button>
+      </div>
       <div style="display:flex;gap:8px">
         <button class="btn ghost" style="flex:1" onclick="detectModels(true)">Deteksi</button>
         <button class="btn" style="flex:1" id="startBtn" onclick="startChat()" disabled>Mulai Chat</button>
@@ -220,6 +225,30 @@
   const $=id=>document.getElementById(id);
   const cfg=()=>JSON.parse(localStorage.getItem(CFG)||'{}');
   const saveCfg=c=>localStorage.setItem(CFG,JSON.stringify(c));
+  const PR='hermes_profiles';
+  const profiles=()=>JSON.parse(localStorage.getItem(PR)||'[]');
+  const saveProfiles=p=>localStorage.setItem(PR,JSON.stringify(p));
+  function renderProfiles(){
+    const sel=$('profileSel');sel.innerHTML='';
+    const ps=profiles();
+    ps.forEach(p=>{const o=document.createElement('option');o.value=p.name;o.textContent=p.name;sel.appendChild(o);});
+    const cur=localStorage.getItem('hermes_profile');
+    sel.value=cur||(ps[0]?ps[0].name:'');
+    applyProfileFromSel();
+  }
+  function applyProfileFromSel(){
+    const name=$('profileSel').value;const ps=profiles();const p=ps.find(x=>x.name===name);
+    if(p){$('baseUrl').value=p.baseUrl||'';$('apiKey').value=p.apiKey||'';$('model').value=p.model||'';const c=cfg();c.baseUrl=p.baseUrl;c.apiKey=p.apiKey;c.model=p.model;saveCfg(c);localStorage.setItem('hermes_profile',name);}
+  }
+  function newProfile(){
+    const n=prompt('Nama profil:');if(!n)return;const ps=profiles();if(ps.find(x=>x.name===n)){alert('Nama sudah ada');return}
+    ps.push({name:n,baseUrl:'',apiKey:'',model:''});saveProfiles(ps);renderProfiles();
+  }
+  function deleteProfile(){
+    const name=$('profileSel').value;const ps=profiles();if(ps.length<=1){alert('Setidaknya simpan satu profil');return}
+    localStorage.setItem(PR,JSON.stringify(ps.filter(x=>x.name!==name)));renderProfiles();
+  }
+
   const skills=()=>JSON.parse(localStorage.getItem(SK)||'[]');
   const sessions=()=>JSON.parse(localStorage.getItem(SS)||'[]');
   function saveSessions(list){
@@ -272,6 +301,8 @@
     return (src||[]).map(m=>typeof m==='string'?m:(m.id||m.name||m.model||m.model_name||m.slug)).filter(Boolean);
   }
   async function detectModels(manual){
+    const pname=localStorage.getItem('hermes_profile');
+    if(pname){const ps=profiles();const p=ps.find(x=>x.name===pname);if(p){p.baseUrl=$('baseUrl').value.trim();p.apiKey=$('apiKey').value.trim();saveProfiles(ps);}}
     const c=cfg();
     c.baseUrl=$('baseUrl').value.trim();c.apiKey=$('apiKey').value.trim();saveCfg(c);
     if(!c.baseUrl||!c.apiKey){status('Isi Base URL dan API Key dulu.');detail('');$('startBtn').disabled=true;return}
@@ -284,6 +315,7 @@
       list.forEach(id=>{const o=document.createElement('option');o.value=id;o.textContent=id;dl.appendChild(o)});
       if(!list.includes(c.model))c.model=list[0];
       $('model').value=c.model;saveCfg(c);$('startBtn').disabled=false;
+      if(pname){const ps=profiles();const p=ps.find(x=>x.name===pname);if(p){p.model=c.model;saveProfiles(ps);}}
       status('OK — '+list.length+' model terdeteksi. Aktif: '+c.model);
       detail('Raw /models: '+JSON.stringify(j).slice(0,220));
     }catch(e){
@@ -547,11 +579,16 @@
     }
     if(!activeId()&&sessions().length)setActive(sessions()[0].id);
 
-    show('setup');renderSkills();
+    show('setup');renderSkills();renderProfiles();
+    if(!profiles().length){
+      const def={name:'Default',baseUrl:cfg().baseUrl||'',apiKey:cfg().apiKey||'',model:cfg().model||''};
+      saveProfiles([def]);localStorage.setItem('hermes_profile','Default');renderProfiles();
+    }
     if(c.baseUrl&&c.apiKey)detectModels(false);
 
     $('baseUrl').addEventListener('change',()=>detectModels(false));
     $('apiKey').addEventListener('change',()=>detectModels(false));
+    $('profileSel').addEventListener('change',applyProfileFromSel);
     $('fileInput').addEventListener('change',e=>{addFiles([...e.target.files]);e.target.value=''});
     const inp=$('userInput');
     inp.addEventListener('input',()=>{autoGrow(inp);updateSendBtn()});
