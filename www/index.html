@@ -7,11 +7,13 @@
   <style>
     body{margin:0;padding:0;background:#0d0d0d;color:#e0e0e0;font-family:-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;overflow:hidden}
     #page{height:100vh;display:flex;flex-direction:column}
-    #setup,#chat{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;gap:8px;padding:12px;box-sizing:border-box;background:#0d0d0d;color:#e0e0e0}
+    #setup,#chat,#skillPanel{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;gap:8px;padding:12px;box-sizing:border-box;background:#0d0d0d;color:#e0e0e0}
     .row{display:flex;gap:6px;align-items:center}
-    input,select{flex:1;padding:8px 10px;border:none;border-radius:6px;background:#1a1a1a;color:#e0e0e0;font-size:1rem}
+    input,select,textarea{flex:1;padding:8px 10px;border:none;border-radius:6px;background:#1a1a1a;color:#e0e0e0;font-size:1rem;font-family:inherit;box-sizing:border-box}
+    textarea{resize:vertical}
     button{padding:8px 12px;border:none;border-radius:6px;background:#1d7dff;color:#fff;font-weight:600;cursor:pointer}
     button:disabled{background:#555;cursor:not-allowed}
+    button.mini{background:#333;padding:6px 9px;font-size:.8rem;font-weight:500}
     #messages{flex:1;overflow:auto;padding:8px;background:#0a0a0a;border-radius:8px;color:#d0d0d0;scroll-behavior:smooth}
     .msg{margin:6px 0;max-width:80%;padding:8px 10px;border-radius:8px;clear:both;word-break:break-word;white-space:pre-wrap}
     .user{background:#1e90ff;color:#fff;float:right;clear:right}
@@ -20,6 +22,8 @@
     #statusLine{font-size:.85rem;color:#9ad}
     #detailLine{font-size:.72rem;color:#777;white-space:pre-wrap;overflow-wrap:break-word}
     .hint{font-size:.75rem;color:#777}
+    #skillPanel{overflow:auto}
+    #skillList{display:flex;flex-direction:column;gap:6px}
   </style>
 </head>
 <body>
@@ -33,21 +37,40 @@
         <datalist id="models"></datalist>
       </div>
       <div class="row"><button onclick="detectModels(true)" style="flex:1">Deteksi Model</button><button onclick="startChat()" id="startBtn" disabled style="flex:1">Mulai Chat</button></div>
+      <div class="row"><button onclick="openSkills()" class="mini" style="flex:1">Kelola Skill</button></div>
       <div id="statusLine">Isi Base URL + API Key, lalu klik Deteksi Model.</div>
       <div id="detailLine"></div>
       <div class="hint">Deteksi gagal? Ketik nama model manual. Di browser fetch diblokir CORS — uji di APK/emulator.</div>
     </div>
 
     <div id="chat">
+      <div class="row">
+        <b style="flex:1">Hermes Chat</b><span id="skillBadge" class="hint"></span>
+        <button onclick="newSession()" class="mini">Sesi baru</button>
+        <button onclick="clearChat()" class="mini">Bersihkan</button>
+        <button onclick="openSkills()" class="mini">Skill</button>
+      </div>
       <div id="messages"></div>
       <div class="row"><input id="userInput" placeholder="Ketik pesan..."><button onclick="send()">Kirim</button></div>
-      <button onclick="clearChat()" style="background:#333;position:absolute;bottom:12px;right:12px">Bersihkan</button>
+    </div>
+
+    <div id="skillPanel" style="display:none">
+      <div class="row"><b style="flex:1">Skill (open source)</b><button onclick="closeSkills()" class="mini">Tutup</button></div>
+      <div id="skillList"></div>
+      <div class="row"><input id="skillUrl" placeholder="URL GitHub raw SKILL.md"></div>
+      <div class="row"><input id="skillName" placeholder="Nama skill (opsional)"></div>
+      <textarea id="skillPaste" rows="5" placeholder="atau tempel isi SKILL.md di sini"></textarea>
+      <div class="row"><button onclick="installSkill()" style="flex:1">Install Skill</button></div>
+      <div id="skillStatus" class="hint"></div>
+      <div class="hint">Hanya sumber open source: raw.githubusercontent.com / github.com / gist. Skill aktif disuntik ke system prompt tiap kirim pesan.</div>
     </div>
   </div>
 
   <script>
     const KEY='hermes_cfg';
+    const SK='hermes_skills';
     const load=()=>JSON.parse(localStorage.getItem(KEY)||'{}');
+    const skills=()=>JSON.parse(localStorage.getItem(SK)||'[]');
     const store=c=>localStorage.setItem(KEY,JSON.stringify(c));
     const $=id=>document.getElementById(id);
     function show(s){$('setup').style.display=s==='setup'?'flex':'none';$('chat').style.display=s==='chat'?'flex':'none'}
@@ -55,20 +78,23 @@
     function detail(t){$('detailLine').textContent=t}
     function msg(text,cls){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;$('messages').appendChild(d);$('messages').scrollTop=$('messages').scrollHeight}
 
-    // Native HTTP (CapacitorHttp) bila ada -> bebas CORS; fallback fetch untuk browser.
-    async function api(path,method,body){
-      const c=load();
-      const url=c.baseUrl.replace(/\/+$/,'')+path;
-      const headers={'Content-Type':'application/json',Authorization:'Bearer '+c.apiKey,'X-API-Key':c.apiKey};
+    // Transport: CapacitorHttp native bila ada (bebas CORS), fallback fetch browser.
+    async function http(url,method,headers,body){
       const cap=window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp;
       if(cap){
         const res=await cap.request({method,url,headers,data:body?JSON.stringify(body):undefined});
-        if(res.status>=400) throw new Error('HTTP '+res.status+' '+(typeof res.data==='string'?res.data:JSON.stringify(res.data)).slice(0,160));
-        return typeof res.data==='string'?(res.data?JSON.parse(res.data):{}):res.data;
+        const txt=typeof res.data==='string'?res.data:JSON.stringify(res.data);
+        if(res.status>=400) throw new Error('HTTP '+res.status+' '+txt.slice(0,160));
+        return txt;
       }
       const r=await fetch(url,{method,headers,body:body?JSON.stringify(body):undefined});
       const txt=await r.text();
       if(!r.ok) throw new Error('HTTP '+r.status+' '+txt.slice(0,160));
+      return txt;
+    }
+    async function api(path,method,body){
+      const c=load();
+      const txt=await http(c.baseUrl.replace(/\/+$/,'')+path,method,{'Content-Type':'application/json',Authorization:'Bearer '+c.apiKey,'X-API-Key':c.apiKey},body);
       return txt?JSON.parse(txt):{};
     }
 
@@ -114,13 +140,75 @@
     function renderHistory(){const c=load();$('messages').innerHTML='';(c.history||[]).forEach(m=>msg(m.content,m.role==='user'?'user':'bot'))}
     function push(role,content){const c=load();c.history=c.history||[];c.history.push({role,content});store(c)}
 
+    // ---- Skill ala Claude Skills, sumber open source saja ----
+    function openSkills(){$('skillPanel').style.display='flex';renderSkills()}
+    function closeSkills(){$('skillPanel').style.display='none'}
+    function toRaw(u){
+      try{
+        const x=new URL(u);
+        if(x.hostname==='github.com'&&x.pathname.includes('/blob/')){x.hostname='raw.githubusercontent.com';x.pathname=x.pathname.replace('/blob/','/');return x.toString()}
+        if(x.hostname==='raw.githubusercontent.com'||x.hostname==='gist.githubusercontent.com')return x.toString();
+      }catch(e){}
+      return null;
+    }
+    async function installSkill(){
+      const url=$('skillUrl').value.trim(),pasted=$('skillPaste').value.trim();
+      let name=$('skillName').value.trim(),content=pasted,source=url||'paste';
+      const st=$('skillStatus');
+      try{
+        if(url){
+          const raw=toRaw(url);
+          if(!raw)throw new Error('Hanya URL GitHub open source (raw.githubusercontent.com / github.com / gist).');
+          st.textContent='Mengunduh skill…';
+          content=(await http(raw,'GET',{},null)).trim();
+          if(/^</.test(content))throw new Error('URL bukan file raw (dapat HTML). Pakai link raw.');
+          if(!name){const seg=raw.split('/').pop().split('?')[0];name=seg.replace(/\.md$/i,'')||'skill'}
+          source=raw;
+        }
+        if(!content)throw new Error('Isi URL atau tempel isi skill.');
+        if(!name)name='skill-'+Date.now();
+        if(content.length>30000)throw new Error('Skill >30.000 karakter — terlalu besar untuk context.');
+        const all=skills().filter(s=>s.name!==name);
+        all.push({name,source,content,active:true});
+        localStorage.setItem(SK,JSON.stringify(all));
+        $('skillUrl').value='';$('skillName').value='';$('skillPaste').value='';
+        st.textContent='Terpasang: '+name;
+        renderSkills();
+      }catch(e){st.textContent='❌ '+e.message}
+    }
+    function toggleSkill(name){const all=skills();const s=all.find(x=>x.name===name);if(s){s.active=!s.active;localStorage.setItem(SK,JSON.stringify(all));renderSkills()}}
+    function removeSkill(name){localStorage.setItem(SK,JSON.stringify(skills().filter(x=>x.name!==name)));renderSkills()}
+    function renderSkills(){
+      const list=$('skillList');list.innerHTML='';
+      const all=skills();
+      all.forEach(s=>{
+        const row=document.createElement('div');row.className='row';
+        const cb=document.createElement('input');cb.type='checkbox';cb.checked=!!s.active;cb.style.flex='0 0 auto';cb.addEventListener('change',()=>toggleSkill(s.name));
+        const nm=document.createElement('span');nm.style.flex='1';nm.textContent=s.name;
+        const del=document.createElement('button');del.className='mini';del.textContent='Hapus';del.addEventListener('click',()=>removeSkill(s.name));
+        row.append(cb,nm,del);list.appendChild(row);
+      });
+      if(!all.length)list.innerHTML='<div class="hint">Belum ada skill.</div>';
+      const n=all.filter(s=>s.active).length;
+      const badge=$('skillBadge');if(badge)badge.textContent=n?('· '+n+' skill aktif'):'';
+    }
+    function skillsPrompt(){
+      const s=skills().filter(x=>x.active&&x.content);
+      if(!s.length)return null;
+      let p='Kamu memakai skill berikut. Ikuti instruksi skill saat relevan:\n\n'+s.map(x=>'## '+x.name+'\n'+x.content).join('\n\n');
+      if(p.length>40000)p=p.slice(0,40000)+'\n[...skill dipotong: terlalu panjang]';
+      return p;
+    }
+
     async function send(){
       const txt=$('userInput').value.trim();if(!txt)return;
       const c=load();
       msg(txt,'user');push('user',txt);$('userInput').value='';
       const bubble=document.createElement('div');bubble.className='msg bot';bubble.textContent='…';$('messages').appendChild(bubble);$('messages').scrollTop=$('messages').scrollHeight;
       try{
-        const j=await api('/chat/completions','POST',{model:c.model,messages:c.history,stream:false});
+        const sys=skillsPrompt();
+        const messages=sys?[{role:'system',content:sys},...c.history]:c.history;
+        const j=await api('/chat/completions','POST',{model:c.model,messages,stream:false});
         const content=(j.choices&&j.choices[0]&&((j.choices[0].message&&j.choices[0].message.content)||(j.choices[0].delta&&j.choices[0].delta.content)))||'(kosong)';
         bubble.textContent=content;push('assistant',content);
       }catch(e){
@@ -130,6 +218,7 @@
       $('messages').scrollTop=$('messages').scrollHeight;
     }
     function clearChat(){const c=load();c.history=[];store(c);$('messages').innerHTML=''}
+    function newSession(){clearChat();msg('Sesi baru dimulai — konteks direset.','system')}
 
     // ---- init: auto-deteksi saat halaman dibuka ----
     (function(){
@@ -137,10 +226,11 @@
       if(c.baseUrl)$('baseUrl').value=c.baseUrl;
       if(c.apiKey)$('apiKey').value=c.apiKey;
       if(c.model)$('model').value=c.model;
-      show('setup');
+      show('setup');renderSkills();
       if(c.baseUrl&&c.apiKey)detectModels(false);
       $('baseUrl').addEventListener('change',()=>detectModels(false));
       $('apiKey').addEventListener('change',()=>detectModels(false));
+      $('userInput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();send()}});
     })();
   </script>
 </body>
