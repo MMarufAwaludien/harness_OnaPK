@@ -130,6 +130,11 @@
   #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;place-items:center;z-index:40;padding:16px}
   #lightbox.on{display:grid}
   #lightbox img{max-width:100%;max-height:100%;border-radius:10px}
+  #txtModal{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;z-index:41;padding:16px;overflow:auto}
+  #txtModal.on{display:block}
+  #txtModal .txtBox{max-width:760px;margin:0 auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+  #txtModal h3{margin:0 0 8px;font-size:.95rem;color:var(--fg)}
+  #txtModal pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:.78rem;line-height:1.55;color:var(--muted);font-family:ui-monospace,Menlo,monospace}
   .scrollbar::-webkit-scrollbar{width:6px}
 </style>
 </head>
@@ -218,6 +223,7 @@
   </aside>
 
   <div id="lightbox" onclick="this.classList.remove('on')"><img id="lightboxImg" alt=""></div>
+  <div id="txtModal" onclick="if(event.target===this)this.classList.remove('on')"><div class="txtBox"><h3 id="txtTitle"></h3><pre id="txtBody"></pre></div></div>
 </div>
 
 <script>
@@ -369,6 +375,11 @@
   function closeDrawer(){$('drawer').classList.remove('on');$('overlay').classList.remove('on')}
 
   /* ---------- messages ---------- */
+  function showText(name,text){
+    $('txtTitle').textContent=name;
+    $('txtBody').textContent=(text||'').trim()||'(tidak ada teks)';
+    $('txtModal').classList.add('on');
+  }
   function renderMessages(){
     const box=$('messages');box.innerHTML='';
     const s=curSession();const msgs=s.messages||[];
@@ -386,18 +397,27 @@
       const av=document.createElement('div');av.className='avatar';av.textContent=m.role==='user'?'A':'H';
       const b=document.createElement('div');b.className='bubble'+(m.error?' error':'');
       if(m.attachments&&m.attachments.length){
-        const th=document.createElement('div');th.className='thumbs';
-        m.attachments.forEach(a=>{
-          if(a.type==='image'&&a.dataUrl){
-            const img=document.createElement('img');img.src=a.dataUrl;img.alt=a.name;
-            img.addEventListener('click',()=>{$('lightboxImg').src=a.dataUrl;$('lightbox').classList.add('on')});
-            th.appendChild(img);
-          }else{
-            const ch=document.createElement('span');ch.className='fileChip';ch.textContent='📄 '+a.name;th.appendChild(ch);
-          }
-        });
-        b.appendChild(th);
-      }
+                const th=document.createElement('div');th.className='thumbs';
+                m.attachments.forEach(a=>{
+                  if(a.type==='image'&&a.dataUrl){
+                    const img=document.createElement('img');img.src=a.dataUrl;img.alt=a.name;
+                    img.addEventListener('click',()=>{$('lightboxImg').src=a.dataUrl;$('lightbox').classList.add('on')});
+                    th.appendChild(img);
+                  }else if(a.thumb){
+                    const img=document.createElement('img');img.src=a.thumb;img.alt=a.name;
+                    img.addEventListener('click',()=>{$('lightboxImg').src=a.thumb;$('lightbox').classList.add('on')});
+                    th.appendChild(img);
+                    const ch=document.createElement('span');ch.className='fileChip';ch.textContent=(a.icon||'📄')+' '+a.name;th.appendChild(ch);
+                    ch.addEventListener('click',()=>showText(a.name,a.text));
+                  }else if(a.type==='text'){
+                    const ch=document.createElement('span');ch.className='fileChip';ch.textContent=(a.icon||'📄')+' '+a.name;th.appendChild(ch);
+                    ch.addEventListener('click',()=>showText(a.name,a.text));
+                  }else{
+                    const ch=document.createElement('span');ch.className='fileChip';ch.textContent=(a.icon||'📄')+' '+a.name;th.appendChild(ch);
+                  }
+                });
+                b.appendChild(th);
+              }
       const body=document.createElement('div');body.textContent=m.content||'';b.appendChild(body);
       const meta=document.createElement('div');meta.className='meta';meta.textContent=fmt(m.ts);b.appendChild(meta);
       row.append(av,b);box.appendChild(row);
@@ -456,6 +476,57 @@
     try{doc.destroy()}catch(e){}
     return out;
   }
+  async function pdfThumb(file){
+    const lib=await ensurePdfjs();
+    const buf=await file.arrayBuffer();
+    const doc=await lib.getDocument({data:new Uint8Array(buf)}).promise;
+    const page=await doc.getPage(1);
+    const vp=page.getViewport({scale:1});
+    const sc=Math.min(1,600/vp.width);
+    const v=page.getViewport({scale:sc});
+    const c=document.createElement('canvas');c.width=v.width;c.height=v.height;
+    await page.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
+    let dataUrl='';
+    try{dataUrl=c.toDataURL('image/jpeg',0.7)}catch(e){}
+    try{doc.destroy()}catch(e){}
+    return dataUrl;
+  }
+  async function docxToText(file){
+    const buf=await file.arrayBuffer();
+    const res=await mammoth.extractRawText({arrayBuffer:buf});
+    return res.value||'';
+  }
+  function sheetCsv(wb,name){
+    const sh=wb.Sheets[name];
+    if(!sh)return '';
+    const rows=XLSX.utils.sheet_to_csv(sh).split('\n');
+    return rows.slice(0,8).join('\n');
+  }
+  async function xlsxToText(file){
+    const buf=await file.arrayBuffer();
+    const wb=XLSX.read(buf,{type:'array'});
+    const parts=wb.SheetNames.map(n=>'[Sheet:'+n+']\n'+sheetCsv(wb,n)).join('\n');
+    return parts.slice(0,20000);
+  }
+  async function pptxToText(file){
+    const buf=await file.arrayBuffer();
+    const zip=await JSZip.loadAsync(buf);
+    let out='';
+    const slides=Object.keys(zip.files).filter(k=>/^ppt\/slides\/slide\d+\.xml$/.test(k)).sort();
+    for(const k of slides){
+      const xml=await zip.file(k).async('text');
+      const ts=(xml.match(/<a:t[^>]*>(.*?)<\/a:t>/gs)||[]).map(m=>m.replace(/<[^>]+>/g,''));
+      if(ts.length)out+='Slide '+(slides.indexOf(k)+1)+': '+ts.join(' ').substring(0,300)+'\n';
+    }
+    return out.slice(0,20000);
+  }
+  async function odtToText(file){
+    const buf=await file.arrayBuffer();
+    const zip=await JSZip.loadAsync(buf);
+    const xml=await zip.file('content.xml').async('text');
+    const texts=(xml.match(/<text:p[^>]*>(.*?)<\/text:p>/gs)||[]).map(m=>m.replace(/<[^>]+>/g,''));
+    return texts.join('\n').slice(0,20000);
+  }
   async function addFiles(files){
     for(const f of files){
       if(f.size>12*1024*1024){alert('File terlalu besar (maks 12 MB): '+f.name);continue}
@@ -470,7 +541,33 @@
           t=(t||'').trim();
           if(!t)t='(PDF tidak mengandung teks yang dapat diekstrak — mungkin hasil scan/gambar)';
           if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
-          pending.push({type:'text',name:f.name,mime:'application/pdf',size:f.size,text:t});
+          let thumb='';
+          try{thumb=await pdfThumb(f)}catch(e){}
+          pending.push({type:'text',name:f.name,mime:'application/pdf',size:f.size,text:t,thumb});
+        }else if(f.type==='application/vnd.openxmlformats-officedocument.wordprocessingml.document'||/\.docx$/i.test(f.name)){
+          let t='';
+          try{t=await docxToText(f)}catch(err){alert('Gagal membaca DOCX: '+f.name+' ('+err.message+')');continue}
+          t=(t||'').trim();
+          if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
+          pending.push({type:'text',name:f.name,mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',size:f.size,text:t,icon:'📄'});
+        }else if(f.type==='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'||/\.xlsx?$/i.test(f.name)||f.type==='application/vnd.oasis.opendocument.spreadsheet'){
+          let t='';
+          try{t=await xlsxToText(f)}catch(err){alert('Gagal membaca spreadsheet: '+f.name+' ('+err.message+')');continue}
+          t=(t||'').trim();
+          if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
+          pending.push({type:'text',name:f.name,mime:f.type||'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',size:f.size,text:t,icon:'📊'});
+        }else if(f.type==='application/vnd.openxmlformats-officedocument.presentationml.presentation'||/\.pptx?$/i.test(f.name)||f.type==='application/vnd.oasis.opendocument.presentation'){
+          let t='';
+          try{t=await pptxToText(f)}catch(err){alert('Gagal membaca presentasi: '+f.name+' ('+err.message+')');continue}
+          t=(t||'').trim();
+          if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
+          pending.push({type:'text',name:f.name,mime:f.type||'application/vnd.openxmlformats-officedocument.presentationml.presentation',size:f.size,text:t,icon:'📈'});
+        }else if(f.type==='application/vnd.oasis.opendocument.text'||/\.odt$/i.test(f.name)){
+          let t='';
+          try{t=await odtToText(f)}catch(err){alert('Gagal membaca ODT: '+f.name+' ('+err.message+')');continue}
+          t=(t||'').trim();
+          if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
+          pending.push({type:'text',name:f.name,mime:'application/vnd.oasis.opendocument.text',size:f.size,text:t,icon:'📝'});
         }else if(f.type.startsWith('text/')||TEXT_RE.test(f.name)){
           let t=await readText(f);
           if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
@@ -487,7 +584,8 @@
     pending.forEach((a,i)=>{
       const c=document.createElement('div');c.className='chip';
       if(a.type==='image'){const im=document.createElement('img');im.src=a.dataUrl;c.appendChild(im)}
-      const sp=document.createElement('span');sp.textContent=(a.type==='image'?'🖼 ':'📄 ')+a.name;c.appendChild(sp);
+      else if(a.thumb){const im=document.createElement('img');im.src=a.thumb;c.appendChild(im)}
+      const sp=document.createElement('span');sp.textContent=(a.type==='image'?'🖼 ':(a.icon? a.icon+' ':'📄 '))+a.name;c.appendChild(sp);
       const x=document.createElement('button');x.textContent='✕';x.addEventListener('click',()=>{pending.splice(i,1);renderChips();updateSendBtn()});
       c.appendChild(x);box.appendChild(c);
     });
@@ -629,5 +727,8 @@
   })();
 </script>
     <script type="module" src="vendor/pdf.min.mjs"></script>
-  </body>
+        <script src="vendor/mammoth.browser.min.js"></script>
+        <script src="vendor/xlsx.full.min.js"></script>
+        <script src="vendor/jszip.min.js"></script>
+      </body>
 </html>
