@@ -431,6 +431,31 @@
     });
   }
   const TEXT_RE=/\.(txt|md|markdown|json|csv|tsv|log|ya?ml|xml|html?|css|js|ts|jsx|tsx|py|java|kt|c|h|cpp|cs|go|rs|rb|php|sh|sql|ini|toml|conf)$/i;
+  let __pdfjs=null;
+  async function ensurePdfjs(){
+    if(__pdfjs)return __pdfjs;
+    for(let i=0;i<40&&!globalThis.pdfjsLib;i++)await new Promise(r=>setTimeout(r,100));
+    if(!globalThis.pdfjsLib)throw new Error('pdf.js gagal dimuat (vendor/pdf.min.mjs)');
+    __pdfjs=globalThis.pdfjsLib;
+    try{__pdfjs.GlobalWorkerOptions.workerSrc='vendor/pdf.worker.min.mjs'}catch(e){}
+    return __pdfjs;
+  }
+  async function pdfToText(file){
+    const lib=await ensurePdfjs();
+    const buf=await file.arrayBuffer();
+    const doc=await lib.getDocument({data:new Uint8Array(buf),disableFontFace:true}).promise;
+    let out='';
+    const max=Math.min(doc.numPages,60);
+    for(let i=1;i<=max;i++){
+      const page=await doc.getPage(i);
+      const tc=await page.getTextContent();
+      const line=tc.items.map(it=>it.str||'').join(' ').replace(/\s+/g,' ').trim();
+      if(line)out+=line+'\n\n';
+      if(out.length>20000)break;
+    }
+    try{doc.destroy()}catch(e){}
+    return out;
+  }
   async function addFiles(files){
     for(const f of files){
       if(f.size>12*1024*1024){alert('File terlalu besar (maks 12 MB): '+f.name);continue}
@@ -439,6 +464,13 @@
           const dataUrl=await compressImage(f);
           if(!dataUrl){alert('Gagal membaca gambar: '+f.name);continue}
           pending.push({type:'image',name:f.name,mime:'image/jpeg',size:f.size,dataUrl});
+        }else if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
+          let t='';
+          try{t=await pdfToText(f)}catch(err){alert('PDF tidak bisa dibaca: '+f.name+' ('+err.message+')');continue}
+          t=(t||'').trim();
+          if(!t)t='(PDF tidak mengandung teks yang dapat diekstrak — mungkin hasil scan/gambar)';
+          if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
+          pending.push({type:'text',name:f.name,mime:'application/pdf',size:f.size,text:t});
         }else if(f.type.startsWith('text/')||TEXT_RE.test(f.name)){
           let t=await readText(f);
           if(t.length>20000)t=t.slice(0,20000)+'\n[…dipotong 20.000 karakter]';
@@ -596,5 +628,6 @@
     updateSendBtn();
   })();
 </script>
-</body>
+    <script type="module" src="vendor/pdf.min.mjs"></script>
+  </body>
 </html>
