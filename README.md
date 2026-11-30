@@ -3,10 +3,17 @@
 Chat client Android untuk 9Router (endpoint OpenAI-compatible). Tampung di satu project Capacitor (WebView), satu file `www/index.html`, offline-first.
 
 ## Fitur
-- Setup base URL, API Key, dan model (ditampilkan dari `GET /models`)
-- Chat dikirim ke `POST /chat/completions` (OpenAI-compatible)
-- Native HTTP via `CapacitorHttp` — bypass CORS agar 9Router (tanpa header CORS) tetap bisa diakses
-- Simpan konfigurasi di `localStorage`
+- Setup provider: **OpenAI-compatible** (9Router, Groq, dll), **OpenRouter**, **Anthropic/Claude** — pilih provider, tempel API key, model dideteksi dari `GET /models`
+- Chat via `POST /chat/completions` (OpenAI-compatible) atau `POST /messages` (Anthropic), dikonversi otomatis oleh `chatOnce()`
+- Native HTTP via `CapacitorHttp` — bypass CORS
+- Multi-profil koneksi, multi-sesi riwayat, lampiran gambar
+- **Memori lintas sesi** (`localStorage: hermes_brain`): tiap 3 pesan user, asisten mengekstrak fakta tahan lama + profil pengguna, lalu disuntik ke system prompt sesi berikutnya
+- **Skill buatan sendiri**: otomatis sekali per sesi (≥8 pesan) atau tombol "Buat skill dari sesi ini"; skill aktif ikut masuk system prompt. Tombol 🧠 Otak = kelola memori (edit/hapus) + skill
+
+## Test
+```
+node test.js     # 28 cek: routing provider, header, konversi gambar, merge memori, slug skill
+```
 
 ## Prasyarat build APK
 - Node.js (sudah ada v24)

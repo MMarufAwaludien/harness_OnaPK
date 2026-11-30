@@ -18,7 +18,7 @@
   #app{height:100dvh;display:flex;flex-direction:column}
   section{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg)}
   button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
-  input,textarea{font-family:inherit;font-size:1rem;color:var(--txt);background:var(--card);border:1px solid var(--line);
+  input,textarea,select{font-family:inherit;font-size:1rem;color:var(--txt);background:var(--card);border:1px solid var(--line);
     border-radius:12px;padding:12px 14px;outline:none;width:100%}
   input:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(91,140,255,.15)}
   .btn{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:700;border-radius:12px;
@@ -149,6 +149,11 @@
         <h1>Hermes Chat</h1>
         <p class="sub">Klien chat Android untuk endpoint OpenAI-compatible (9Router).</p>
       </div>
+      <div class="field"><label>Provider</label><select id="provider" onchange="applyProviderPreset()">
+        <option value="openai">OpenAI / kompatibel (9Router, Groq, dll)</option>
+        <option value="openrouter">OpenRouter</option>
+        <option value="anthropic">Anthropic (Claude)</option>
+      </select></div>
       <div class="field"><label>Base URL</label><input id="baseUrl" placeholder="https://…/v1"></div>
       <div class="field"><label>API Key</label><input id="apiKey" type="password" placeholder="sk-…"></div>
       <div class="field"><label>Model</label><input id="model" list="models" placeholder="deteksi otomatis"><datalist id="models"></datalist></div>
@@ -161,7 +166,7 @@
         <button class="btn ghost" style="flex:1" onclick="detectModels(true)">Deteksi</button>
         <button class="btn" style="flex:1" id="startBtn" onclick="startChat()" disabled>Mulai Chat</button>
       </div>
-      <button class="btn ghost" onclick="openSkills()">⚡ Kelola Skill</button>
+      <button class="btn ghost" onclick="openSkills()">🧠 Otak (memori + skill)</button>
       <div class="status" id="statusLine">Isi Base URL + API Key, lalu klik Deteksi.</div>
       <div class="raw" id="detailLine"></div>
       <div class="hint">Deteksi gagal? Ketik nama model manual. Di browser fetch diblokir CORS — uji di APK/emulator.</div>
@@ -197,14 +202,23 @@
 
   <!-- ================= SKILL ================= -->
   <section id="skillPanel">
-    <div class="panelHead"><h3>⚡ Skill (open source)</h3><button class="mini" onclick="closeSkills()">Tutup</button></div>
+    <div class="panelHead"><h3>🧠 Otak</h3><button class="mini" onclick="closeSkills()">Tutup</button></div>
     <div class="panelBody">
+      <div class="card">
+        <div style="display:flex;align-items:center;gap:8px">
+          <b style="font-size:.9rem;flex:1">Memori &amp; profil</b>
+          <button class="mini" onclick="addFact()">+ fakta</button>
+          <button class="mini danger" onclick="wipeBrain()">Hapus</button>
+        </div>
+        <div id="brainBox" class="hint">Belum ada memori.</div>
+      </div>
       <div id="skillList" style="display:flex;flex-direction:column;gap:8px"></div>
       <div class="card">
         <input id="skillUrl" placeholder="URL GitHub raw SKILL.md">
         <input id="skillName" placeholder="Nama skill (opsional)">
         <textarea id="skillPaste" rows="4" placeholder="atau tempel isi SKILL.md di sini"></textarea>
         <button class="btn" onclick="installSkill()">Install Skill</button>
+        <button class="btn ghost" onclick="makeSkillNow()">✨ Buat skill dari sesi ini</button>
         <div class="hint" id="skillStatus">Hanya sumber open source: raw.githubusercontent.com / github.com / gist.</div>
       </div>
       <div class="hint">Skill aktif disuntik ke system prompt tiap kirim pesan. Maks 30.000 karakter per skill.</div>
@@ -244,7 +258,7 @@
   }
   function applyProfileFromSel(){
     const name=$('profileSel').value;const ps=profiles();const p=ps.find(x=>x.name===name);
-    if(p){$('baseUrl').value=p.baseUrl||'';$('apiKey').value=p.apiKey||'';$('model').value=p.model||'';const c=cfg();c.baseUrl=p.baseUrl;c.apiKey=p.apiKey;c.model=p.model;saveCfg(c);localStorage.setItem('hermes_profile',name);}
+    if(p){$('provider').value=p.provider||'openai';$('baseUrl').value=p.baseUrl||'';$('apiKey').value=p.apiKey||'';$('model').value=p.model||'';const c=cfg();c.provider=p.provider||'openai';c.baseUrl=p.baseUrl;c.apiKey=p.apiKey;c.model=p.model;saveCfg(c);localStorage.setItem('hermes_profile',name);}
   }
   function newProfile(){
     const n=prompt('Nama profil:');if(!n)return;const ps=profiles();if(ps.find(x=>x.name===n)){alert('Nama sudah ada');return}
@@ -293,11 +307,53 @@
     if(!r.ok)throw new Error('HTTP '+r.status+' '+txt.slice(0,180));
     return txt;
   }
+  const PROV={
+    openai:{base:'https://api.openai.com/v1'},
+    openrouter:{base:'https://openrouter.ai/api/v1'},
+    anthropic:{base:'https://api.anthropic.com/v1'}
+  };
+  const provider=()=>{const v=$('provider')&&$('provider').value;return PROV[v]?v:(cfg().provider||'openai')};
+  function applyProviderPreset(){
+    const c=cfg();c.provider=$('provider').value;saveCfg(c);
+    const cur=$('baseUrl').value.trim();
+    if(!cur||Object.keys(PROV).some(k=>PROV[k].base===cur))$('baseUrl').value=PROV[c.provider].base;
+    detectModels(false);
+  }
+  function headers(c){
+    return provider()==='anthropic'
+      ?{'Content-Type':'application/json','x-api-key':c.apiKey,'anthropic-version':'2023-06-01'}
+      :{'Content-Type':'application/json',Authorization:'Bearer '+c.apiKey,'X-API-Key':c.apiKey};
+  }
   async function api(path,method,body){
     const c=cfg();
-    const txt=await http(c.baseUrl.replace(/\/+$/,'')+path,method,
-      {'Content-Type':'application/json',Authorization:'Bearer '+c.apiKey,'X-API-Key':c.apiKey},body);
+    const txt=await http((c.baseUrl||'').replace(/\/+$/,'')+path,method,headers(c),body);
     return txt?JSON.parse(txt):{};
+  }
+  function anthropicParts(parts){
+    return parts.map(p=>{
+      if(p.type==='image_url'){
+        const m=/^data:([^;]+);base64,(.+)$/.exec((p.image_url&&p.image_url.url)||'');
+        return m?{type:'image',source:{type:'base64',media_type:m[1],data:m[2]}}:{type:'text',text:'[gambar tidak terbaca]'};
+      }
+      return{type:'text',text:String(p.text||'')};
+    });
+  }
+  /* satu pintu untuk dua protokol: OpenAI-compatible vs Anthropic Messages */
+  async function chatOnce(system,messages,maxTokens){
+    const c=cfg();const base=(c.baseUrl||'').replace(/\/+$/,'');
+    if(provider()==='anthropic'){
+      const body={model:c.model,max_tokens:maxTokens||2048,
+        messages:messages.map(m=>({role:m.role,content:typeof m.content==='string'?m.content:anthropicParts(m.content)}))};
+      if(system)body.system=system;
+      const j=JSON.parse(await http(base+'/messages','POST',
+        {...headers(c),'anthropic-dangerous-direct-browser-access':'true'},body));
+      return (j.content||[]).map(b=>b.text||'').join('').trim()||'(kosong)';
+    }
+    const payload={model:c.model,stream:false,messages:system?[{role:'system',content:system},...messages]:messages};
+    if(maxTokens)payload.max_tokens=maxTokens;
+    const j=JSON.parse(await http(base+'/chat/completions','POST',headers(c),payload));
+    const ch=j.choices&&j.choices[0];
+    return (ch&&((ch.message&&ch.message.content)||(ch.delta&&ch.delta.content)))||'(kosong)';
   }
   const inApk=()=>!!(window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp);
 
@@ -308,9 +364,9 @@
   }
   async function detectModels(manual){
     const pname=localStorage.getItem('hermes_profile');
-    if(pname){const ps=profiles();const p=ps.find(x=>x.name===pname);if(p){p.baseUrl=$('baseUrl').value.trim();p.apiKey=$('apiKey').value.trim();saveProfiles(ps);}}
+    if(pname){const ps=profiles();const p=ps.find(x=>x.name===pname);if(p){p.provider=$('provider').value;p.baseUrl=$('baseUrl').value.trim();p.apiKey=$('apiKey').value.trim();saveProfiles(ps);}}
     const c=cfg();
-    c.baseUrl=$('baseUrl').value.trim();c.apiKey=$('apiKey').value.trim();saveCfg(c);
+    c.provider=$('provider').value;c.baseUrl=$('baseUrl').value.trim();c.apiKey=$('apiKey').value.trim();saveCfg(c);
     if(!c.baseUrl||!c.apiKey){status('Isi Base URL dan API Key dulu.');detail('');$('startBtn').disabled=true;return}
     status('Mendeteksi model…');detail('');$('startBtn').disabled=true;
     try{
@@ -333,11 +389,11 @@
   function startChat(){
     const c=cfg();const m=$('model').value.trim();
     if(!c.baseUrl||!c.apiKey||!m){alert('Isi Base URL, API Key dan model dulu');return}
-    c.model=m;saveCfg(c);
+    c.model=m;c.provider=$('provider').value;saveCfg(c);
     $('modelPill').textContent=m;
     show('chat');renderMessages();updateSendBtn();$('userInput').focus();
   }
-  function backToSetup(){show('setup');$('baseUrl').value=cfg().baseUrl||'';$('apiKey').value=cfg().apiKey||'';$('model').value=cfg().model||''}
+  function backToSetup(){const c=cfg();show('setup');$('provider').value=c.provider||'openai';$('baseUrl').value=c.baseUrl||'';$('apiKey').value=c.apiKey||'';$('model').value=c.model||''}
 
   /* ---------- sessions ---------- */
   function newSession(){
@@ -614,6 +670,89 @@
     if(p.length>40000)p=p.slice(0,40000)+'\n[...skill dipotong: terlalu panjang]';
     return p;
   }
+
+  /* ---------- otak: memori + profil pengguna ---------- */
+  const MB='hermes_brain';
+  function brain(){try{return JSON.parse(localStorage.getItem(MB))||{fakta:[],profil:{}}}catch(e){return{fakta:[],profil:{}}}}
+  function saveBrain(b){try{localStorage.setItem(MB,JSON.stringify(b))}catch(e){}}
+  function brainPrompt(){
+    const b=brain();const keys=Object.keys(b.profil||{});const f=(b.fakta||[]).slice(-40);
+    if(!keys.length&&!f.length)return null;
+    let p='';
+    if(keys.length)p+='Identitas pengguna (pakai, jangan tanya ulang):\n'+keys.map(k=>'- '+k+': '+b.profil[k]).join('\n')+'\n';
+    if(f.length)p+='Memori dari sesi sebelumnya:\n'+f.map(x=>'- '+x).join('\n')+'\n';
+    return p.slice(0,4000);
+  }
+  const norm=x=>String(x).toLowerCase().replace(/[^a-z0-9 ]/g,'').replace(/\s+/g,' ').trim();
+  async function extractMemory(s){
+    const tr=(s.messages||[]).filter(m=>!m.error).slice(-8)
+      .map(m=>(m.role==='user'?'User: ':'Asisten: ')+String(m.content||'').slice(0,700)).join('\n');
+    if(tr.length<60)return;
+    const out=await chatOnce('Kamu ekstraktor memori. Dari potongan percakapan, ambil HANYA fakta tahan lama tentang pengguna atau proyeknya yang berguna di sesi berikutnya. Balas JSON saja: {"fakta":["..."],"profil":{"kunci":"nilai"}}. fakta = 1 kalimat pendek maks 15 kata tanpa basa-basi. profil = identitas stabil (nama, peran, bahasa, gaya jawaban, alat, proyek). Kosongkan bila tidak ada yang baru. Jangan menebak.',[{role:'user',content:tr}],700);
+    const j=JSON.parse((out.match(/\{[\s\S]*\}/)||['{}'])[0]);
+    const b=brain();
+    const have=new Set((b.fakta||[]).map(norm));
+    (j.fakta||[]).forEach(x=>{const t=String(x).trim().slice(0,160);if(t&&!have.has(norm(t))){b.fakta.push(t);have.add(norm(t))}});
+    b.fakta=(b.fakta||[]).slice(-60);
+    Object.entries(j.profil||{}).forEach(([k,v])=>{const kk=String(k).trim().slice(0,40),vv=String(v).trim().slice(0,160);if(kk&&vv)b.profil[kk]=vv});
+    const ek=Object.keys(b.profil||{});if(ek.length>20)ek.slice(0,ek.length-20).forEach(k=>delete b.profil[k]);
+    saveBrain(b);
+  }
+  async function autoSkill(s){
+    const tr=(s.messages||[]).filter(m=>!m.error).slice(-14)
+      .map(m=>(m.role==='user'?'User: ':'Asisten: ')+String(m.content||'').slice(0,800)).join('\n');
+    if(tr.length<200)return false;
+    const out=await chatOnce('Kamu penulis skill. Dari transkrip, kalau ada PROSEDUR yang bisa dipakai ulang untuk tugas serupa (langkah, perintah, jebakan), tulis skill ringkas. Balas JSON saja: {"buat":true,"nama":"slug-singkat","isi":"# Judul\\n..."} atau {"buat":false}. isi maks 4000 karakter, imperatif, tanpa cerita transkrip, tanpa basa-basi. Buat hanya bila benar-benar reusable.',[{role:'user',content:tr}],1400);
+    const j=JSON.parse((out.match(/\{[\s\S]*\}/)||['{}'])[0]);
+    if(!j.buat||!j.isi)return false;
+    const name=(j.nama||'skill-otomatis').toLowerCase().replace(/[^a-z0-9-_]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40)||'skill-otomatis';
+    const all=skills().filter(x=>x.name!==name);
+    all.push({name,source:'auto · dari sesi',content:String(j.isi).slice(0,4000),active:true});
+    try{localStorage.setItem(SK,JSON.stringify(all))}catch(e){return false}
+    return true;
+  }
+  function maybeLearn(s){
+    const users=(s.messages||[]).filter(m=>m.role==='user').length;
+    if(users&&users%3===0)extractMemory(s).then(renderBrain).catch(()=>{});
+    if(!s.skillTried&&(s.messages||[]).length>=8){
+      s.skillTried=1;persistSession(s);
+      autoSkill(s).then(ok=>{if(ok)renderSkills()}).catch(()=>{});
+    }
+  }
+  async function makeSkillNow(){
+    const st=$('skillStatus');st.textContent='Menganalisis sesi…';
+    try{const ok=await autoSkill(curSession());st.textContent=ok?'Skill baru dibuat dan aktif.':'Tidak ada prosedur reusable di sesi ini.';renderSkills()}
+    catch(e){st.textContent='❌ '+e.message}
+  }
+  function renderBrain(){
+    const box=$('brainBox');if(!box)return;
+    const b=brain();box.innerHTML='';
+    const keys=Object.keys(b.profil||{});
+    if(!keys.length&&!(b.fakta||[]).length){box.textContent='Belum ada memori. Chat beberapa kali — asisten menyimpulkan sendiri, atau klik + fakta.';return}
+    keys.forEach(k=>{
+      const row=document.createElement('div');row.className='skillRow';
+      const nm=document.createElement('div');nm.className='nm';nm.textContent=k+': '+b.profil[k];nm.style.cursor='pointer';
+      nm.addEventListener('click',()=>{const v=prompt('Nilai untuk '+k,b.profil[k]);if(v!==null){const bb=brain();bb.profil[k]=v.trim();saveBrain(bb);renderBrain()}});
+      const del=document.createElement('button');del.className='mini danger';del.textContent='✕';
+      del.addEventListener('click',()=>{const bb=brain();delete bb.profil[k];saveBrain(bb);renderBrain()});
+      row.append(nm,del);box.appendChild(row);
+    });
+    (b.fakta||[]).forEach(f=>{
+      const row=document.createElement('div');row.className='skillRow';
+      const nm=document.createElement('div');nm.className='nm';nm.textContent='• '+f;
+      const del=document.createElement('button');del.className='mini danger';del.textContent='✕';
+      del.addEventListener('click',()=>{const bb=brain();bb.fakta=(bb.fakta||[]).filter(x=>x!==f);saveBrain(bb);renderBrain()});
+      row.append(nm,del);box.appendChild(row);
+    });
+  }
+  function addFact(){
+    const v=prompt('Fakta yang harus diingat:');if(!v||!v.trim())return;
+    const b=brain();b.fakta=(b.fakta||[]).concat(v.trim().slice(0,160));saveBrain(b);renderBrain();
+  }
+  function wipeBrain(){
+    if(!confirm('Hapus semua memori dan profil pengguna?'))return;
+    localStorage.removeItem(MB);renderBrain();
+  }
   async function send(){
     const input=$('userInput');const txt=input.value.trim();
     if(!txt&&!pending.length)return;
@@ -628,22 +767,19 @@
     input.value='';autoGrow(input);pending=[];renderChips();renderMessages();updateSendBtn();
     $('sendBtn').disabled=true;addTyping();
     try{
-      const msgs=s.messages.map(toApiMsg);
-      const sys=skillsPrompt();
-      const payload=sys?[{role:'system',content:sys},...msgs]:msgs;
-      const j=await api('/chat/completions','POST',{model:c.model,messages:payload,stream:false});
-      const ch=j.choices&&j.choices[0];
-      const content=(ch&&((ch.message&&ch.message.content)||(ch.delta&&ch.delta.content)))||'(kosong)';
+      const msgs=s.messages.slice(-30).map(toApiMsg);
+      const sys=[brainPrompt(),skillsPrompt()].filter(Boolean).join('\n\n');
+      const content=await chatOnce(sys||null,msgs);
       s.messages.push({role:'assistant',content,ts:Date.now()});
     }catch(e){
       s.messages.push({role:'assistant',content:'❌ '+e.message+(inApk()?'':'\n(browser: CORS diblokir — coba di APK)'),error:true,ts:Date.now()});
     }
-    removeTyping();s.ts=Date.now();persistSession(s);renderMessages();renderSessList();updateSendBtn();
+    removeTyping();s.ts=Date.now();persistSession(s);maybeLearn(s);renderMessages();renderSessList();updateSendBtn();
   }
   function autoGrow(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,120)+'px'}
 
   /* ---------- skills ---------- */
-  function openSkills(){$('skillPanel').style.display='flex';renderSkills()}
+  function openSkills(){$('skillPanel').style.display='flex';renderSkills();renderBrain()}
   function closeSkills(){$('skillPanel').style.display='none'}
   function toRaw(u){
     try{
@@ -709,11 +845,12 @@
     }
     if(!activeId()&&sessions().length)setActive(sessions()[0].id);
 
-    show('setup');renderSkills();renderProfiles();
+    show('setup');renderSkills();renderBrain();renderProfiles();
     if(!profiles().length){
       const def={name:'Default',baseUrl:cfg().baseUrl||'',apiKey:cfg().apiKey||'',model:cfg().model||''};
       saveProfiles([def]);localStorage.setItem('hermes_profile','Default');renderProfiles();
     }
+    if(c.provider)$('provider').value=c.provider;
     if(c.baseUrl&&c.apiKey)detectModels(false);
 
     $('baseUrl').addEventListener('change',()=>detectModels(false));
