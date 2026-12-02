@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0f14">
-<title>Hermes Chat</title>
+<title>OnaPK</title>
 <style>
   :root{
     --bg:#0b0f14; --bg2:#0e141b; --card:#121a23; --card2:#161f2a; --line:#22303f;
@@ -136,7 +136,8 @@
   #txtModal h3{margin:0 0 8px;font-size:.95rem;color:var(--fg)}
   #txtModal pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:.78rem;line-height:1.55;color:var(--muted);font-family:ui-monospace,Menlo,monospace}
   .scrollbar::-webkit-scrollbar{width:6px}
-</style>
+    .trace{font-size:12px;opacity:.75;margin-top:8px;line-height:1.6;white-space:pre-wrap}
+  </style>
 </head>
 <body>
 <div id="app">
@@ -144,9 +145,9 @@
   <!-- ================= SETUP ================= -->
   <section id="setup">
     <div class="setupCard">
-      <div class="logoBig">H</div>
+      <div class="logoBig">O</div>
       <div>
-        <h1>Hermes Chat</h1>
+        <h1>OnaPK</h1>
         <p class="sub">Klien chat Android untuk endpoint OpenAI-compatible (9Router).</p>
       </div>
       <div class="field"><label>Provider</label><select id="provider" onchange="applyProviderPreset()">
@@ -180,7 +181,7 @@
       <div class="brand">
         <div class="logo">H</div>
         <div class="brandText">
-          <div class="brandTitle">Hermes Chat</div>
+          <div class="brandTitle">OnaPK</div>
           <div class="brandSub" id="modelPill" onclick="backToSetup()">—</div>
         </div>
       </div>
@@ -241,24 +242,31 @@
 </div>
 
 <script>
-  const CFG='hermes_cfg', SS='hermes_sessions', SA='hermes_active', SK='hermes_skills';
+  const CFG='onapk_cfg', SS='onapk_sessions', SA='onapk_active', SK='onapk_skills';
+  // migrasi sekali jalan dari penamaan lama
+  (function(){
+    [['cfg','onapk_cfg'],['sessions','onapk_sessions'],['active','onapk_active'],['skills','onapk_skills'],['profiles','onapk_profiles'],['profile','onapk_profile'],['brain','onapk_memory']].forEach(function(p){
+      const v=localStorage.getItem('hermes_'+p[0]);
+      if(v!=null&&localStorage.getItem(p[1])==null){localStorage.setItem(p[1],v);localStorage.removeItem('hermes_'+p[0])}
+    });
+  })();
   const $=id=>document.getElementById(id);
   const cfg=()=>JSON.parse(localStorage.getItem(CFG)||'{}');
   const saveCfg=c=>localStorage.setItem(CFG,JSON.stringify(c));
-  const PR='hermes_profiles';
+  const PR='onapk_profiles';
   const profiles=()=>JSON.parse(localStorage.getItem(PR)||'[]');
   const saveProfiles=p=>localStorage.setItem(PR,JSON.stringify(p));
   function renderProfiles(){
     const sel=$('profileSel');sel.innerHTML='';
     const ps=profiles();
     ps.forEach(p=>{const o=document.createElement('option');o.value=p.name;o.textContent=p.name;sel.appendChild(o);});
-    const cur=localStorage.getItem('hermes_profile');
+    const cur=localStorage.getItem('onapk_profile');
     sel.value=cur||(ps[0]?ps[0].name:'');
     applyProfileFromSel();
   }
   function applyProfileFromSel(){
     const name=$('profileSel').value;const ps=profiles();const p=ps.find(x=>x.name===name);
-    if(p){$('provider').value=p.provider||'openai';$('baseUrl').value=p.baseUrl||'';$('apiKey').value=p.apiKey||'';$('model').value=p.model||'';const c=cfg();c.provider=p.provider||'openai';c.baseUrl=p.baseUrl;c.apiKey=p.apiKey;c.model=p.model;saveCfg(c);localStorage.setItem('hermes_profile',name);}
+    if(p){$('provider').value=p.provider||'openai';$('baseUrl').value=p.baseUrl||'';$('apiKey').value=p.apiKey||'';$('model').value=p.model||'';const c=cfg();c.provider=p.provider||'openai';c.baseUrl=p.baseUrl;c.apiKey=p.apiKey;c.model=p.model;saveCfg(c);localStorage.setItem('onapk_profile',name);}
   }
   function newProfile(){
     const n=prompt('Nama profil:');if(!n)return;const ps=profiles();if(ps.find(x=>x.name===n)){alert('Nama sudah ada');return}
@@ -357,13 +365,126 @@
   }
   const inApk=()=>!!(window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp);
 
+
+  /* ---------- agen: tools + loop eksekusi ---------- */
+  const AGENT_PROMPT='Kamu OnaPK, asisten otonom di perangkat Android. Tools tersedia: web_fetch (data real-time dari URL), calculate (aritmatika pasti), notes (catatan lokal perangkat), remember (memori lintas sesi), save_skill (prosedur reusable). Panggil tool bila jawaban butuh data di luar pengetahuanmu, perhitungan pasti, atau penyimpanan permanen; jangan mengarang hasil tool. Setelah bukti cukup, jawab final ringkas dalam bahasa pengguna.';
+  const TOOLS=[
+    {name:'web_fetch',description:'Ambil teks dari URL http(s) publik. Untuk berita, harga, dokumentasi API.',parameters:{type:'object',properties:{url:{type:'string',description:'URL lengkap http(s)'},max_chars:{type:'integer',description:'batas karakter hasil, default 4000'}},required:['url']}},
+    {name:'calculate',description:'Hitung ekspresi matematika (+ - * / % ** dan Math.*). Pakai ini, jangan hitung manual.',parameters:{type:'object',properties:{expr:{type:'string',description:'contoh: (1200*0.15)+Math.sqrt(81)'}},required:['expr']}},
+    {name:'notes',description:'Catatan lokal perangkat. action=write|read|search.',parameters:{type:'object',properties:{action:{type:'string',enum:['write','read','search']},key:{type:'string'},text:{type:'string'},query:{type:'string'}},required:['action']}},
+    {name:'remember',description:'Simpan fakta tahan lama tentang pengguna/proyek ke memori lintas sesi.',parameters:{type:'object',properties:{fact:{type:'string',description:'satu kalimat pendek'}},required:['fact']}},
+    {name:'save_skill',description:'Simpan prosedur yang bisa dipakai ulang sebagai skill aktif.',parameters:{type:'object',properties:{name:{type:'string'},content:{type:'string',description:'markdown ringkas, imperatif'}},required:['name','content']}}
+  ];
+  const NOTES='onapk_notes';
+  const notes=()=>{try{return JSON.parse(localStorage.getItem(NOTES))||{}}catch(e){return{}}};
+  const saveNotes=n=>localStorage.setItem(NOTES,JSON.stringify(n));
+  function stripHtml(s){
+    return String(s).replace(/<script[\s\S]*?<\/script>/gi,'').replace(/<style[\s\S]*?<\/style>/gi,'')
+      .replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>')
+      .replace(/\s+/g,' ').trim();
+  }
+  function calc(expr){
+    const e=String(expr||'');
+    if(!e||e.length>200)throw new Error('ekspresi kosong/terlalu panjang');
+    const sisa=e.replace(/Math\.(abs|round|floor|ceil|trunc|sqrt|cbrt|pow|min|max|log|log2|log10|exp|sin|cos|tan|asin|acos|atan|atan2|hypot|sign|PI|E)\b/g,'').replace(/[\d+\-*/%().,\s^]/g,'');
+    if(sisa)throw new Error('token tidak diizinkan: '+sisa.slice(0,20));
+    const v=new Function('"use strict";return ('+e.replace(/\^/g,'**')+')')();
+    if(typeof v!=='number'||!isFinite(v))throw new Error('hasil bukan angka');
+    return v;
+  }
+  async function runTool(name,args,onStep){
+    args=args||{};
+    if(onStep)onStep('tool: '+name);
+    if(name==='web_fetch'){
+      const u=String(args.url||'');
+      if(!/^https?:\/\//i.test(u))throw new Error('URL harus http(s)');
+      const cap=Math.min(Math.max(parseInt(args.max_chars,10)||4000,200),12000);
+      return (stripHtml(await http(u,'GET',{},null))||'(kosong)').slice(0,cap);
+    }
+    if(name==='calculate')return String(calc(args.expr));
+    if(name==='notes'){
+      const all=notes();
+      if(args.action==='write'){
+        if(!args.key)throw new Error('key wajib');
+        all[String(args.key).slice(0,60)]=String(args.text||'').slice(0,4000);saveNotes(all);
+        return 'Tersimpan: '+args.key;
+      }
+      if(args.action==='read')return all[args.key]!=null?String(all[args.key]):'(tidak ada catatan "'+args.key+'")';
+      const q=String(args.query||'').toLowerCase();
+      const hit=Object.entries(all).filter(p=>p[0].toLowerCase().includes(q)||String(p[1]).toLowerCase().includes(q));
+      return hit.length?hit.slice(0,10).map(p=>p[0]+': '+String(p[1]).slice(0,200)).join('\n'):'(tidak ada hasil)';
+    }
+    if(name==='remember'){
+      const t=String(args.fact||'').trim();
+      if(!t)throw new Error('fact kosong');
+      const b=brain();const have=new Set((b.fakta||[]).map(norm));
+      if(have.has(norm(t)))return 'Sudah ada di memori.';
+      b.fakta=(b.fakta||[]).concat(t.slice(0,160)).slice(-60);saveBrain(b);
+      return 'Diingat: '+t;
+    }
+    if(name==='save_skill'){
+      const nm=String(args.name||'skill').toLowerCase().replace(/[^a-z0-9-_]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40)||'skill';
+      const isi=String(args.content||'').slice(0,4000);
+      if(!isi)throw new Error('content kosong');
+      const all=skills().filter(x=>x.name!==nm);
+      all.push({name:nm,source:'agen',content:isi,active:true});
+      localStorage.setItem(SK,JSON.stringify(all));
+      return 'Skill aktif: '+nm;
+    }
+    throw new Error('tool tidak dikenal: '+name);
+  }
+  const toolErr=e=>'ERROR: '+String((e&&e.message)||e).slice(0,300);
+  async function runAgentLoop(system,messages,opt){
+    const o=opt||{},maxSteps=o.maxSteps||5,onStep=o.onStep||function(){};
+    const c=cfg(),base=(c.baseUrl||'').replace(/\/+$/,''),anth=provider()==='anthropic';
+    const msgs=messages.map(m=>({role:m.role,content:m.content}));
+    const used=[];
+    for(let step=0;step<maxSteps;step++){
+      onStep(step?'Langkah '+(step+1)+'/'+maxSteps+'…':'Menghubungi model…');
+      if(anth){
+        const body={model:c.model,max_tokens:2048,
+          tools:TOOLS.map(t=>({name:t.name,description:t.description,input_schema:t.parameters})),
+          messages:msgs.map(m=>({role:m.role,content:typeof m.content==='string'?m.content:(m.content.some(b=>b.type==='tool_use'||b.type==='tool_result')?m.content:anthropicParts(m.content))}))};
+        if(system)body.system=system;
+        const j=JSON.parse(await http(base+'/messages','POST',{...headers(c),'anthropic-dangerous-direct-browser-access':'true'},body));
+        const blocks=j.content||[];
+        const text=blocks.filter(b=>b.type==='text').map(b=>b.text||'').join('').trim();
+        const calls=blocks.filter(b=>b.type==='tool_use').map(b=>({id:b.id,name:b.name,args:b.input||{}}));
+        if(!calls.length)return{text:text||'(kosong)',steps:used};
+        msgs.push({role:'assistant',content:blocks});
+        const results=[];
+        for(const call of calls){
+          let out;try{out=String(await runTool(call.name,call.args,onStep))}catch(e){out=toolErr(e)}
+          used.push(call.name);
+          results.push({type:'tool_result',tool_use_id:call.id,content:out.slice(0,8000)});
+        }
+        msgs.push({role:'user',content:results});
+        continue;
+      }
+      const payload={model:c.model,stream:false,
+        tools:TOOLS.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.parameters}})),
+        messages:system?[{role:'system',content:system},...msgs]:msgs};
+      const j=JSON.parse(await http(base+'/chat/completions','POST',headers(c),payload));
+      const m=(j.choices&&j.choices[0]&&j.choices[0].message)||{};
+      const calls=(m.tool_calls||[]).map(t=>({id:t.id,name:(t.function&&t.function.name)||'',args:(function(){try{return JSON.parse((t.function&&t.function.arguments)||'{}')}catch(e){return{}}})()}));
+      if(!calls.length)return{text:String(m.content||'').trim()||'(kosong)',steps:used};
+      msgs.push({role:'assistant',content:m.content||'',tool_calls:m.tool_calls});
+      for(const call of calls){
+        let out;try{out=String(await runTool(call.name,call.args,onStep))}catch(e){out=toolErr(e)}
+        used.push(call.name);
+        msgs.push({role:'tool',tool_call_id:call.id,content:out.slice(0,8000)});
+      }
+    }
+    return{text:'⚠️ Batas '+maxSteps+' langkah agen tercapai — jawaban mungkin belum lengkap.',steps:used};
+  }
+
   /* ---------- models ---------- */
   function extractModels(j){
     const src=Array.isArray(j)?j:(j.data||j.models||j.result||j.list||j.choices||[]);
     return (src||[]).map(m=>typeof m==='string'?m:(m.id||m.name||m.model||m.model_name||m.slug)).filter(Boolean);
   }
   async function detectModels(manual){
-    const pname=localStorage.getItem('hermes_profile');
+    const pname=localStorage.getItem('onapk_profile');
     if(pname){const ps=profiles();const p=ps.find(x=>x.name===pname);if(p){p.provider=$('provider').value;p.baseUrl=$('baseUrl').value.trim();p.apiKey=$('apiKey').value.trim();saveProfiles(ps);}}
     const c=cfg();
     c.provider=$('provider').value;c.baseUrl=$('baseUrl').value.trim();c.apiKey=$('apiKey').value.trim();saveCfg(c);
@@ -441,7 +562,7 @@
     const s=curSession();const msgs=s.messages||[];
     if(!msgs.length){
       const empty=document.createElement('div');empty.className='empty';
-      empty.innerHTML='<div class="logoBig">H</div><h2>Mulai percakapan</h2><div class="hint">Tanya apa saja, lampirkan gambar atau file.</div>';
+      empty.innerHTML='<div class="logoBig">O</div><h2>Mulai percakapan</h2><div class="hint">Tanya apa saja, lampirkan gambar atau file.</div>';
       const sugg=document.createElement('div');sugg.className='sugg';
       ['Ringkas dokumen ini','Jelaskan gambar ini','Tulis kode Python','Buat rencana belajar'].forEach(q=>{
         const b=document.createElement('button');b.textContent=q;b.addEventListener('click',()=>{$('userInput').value=q;send()});sugg.appendChild(b);
@@ -450,7 +571,7 @@
     }
     msgs.forEach(m=>{
       const row=document.createElement('div');row.className='msgRow '+(m.role==='user'?'me':'bot');
-      const av=document.createElement('div');av.className='avatar';av.textContent=m.role==='user'?'A':'H';
+      const av=document.createElement('div');av.className='avatar';av.textContent=m.role==='user'?'A':'O';
       const b=document.createElement('div');b.className='bubble'+(m.error?' error':'');
       if(m.attachments&&m.attachments.length){
                 const th=document.createElement('div');th.className='thumbs';
@@ -476,14 +597,15 @@
               }
       const body=document.createElement('div');body.textContent=m.content||'';b.appendChild(body);
       const meta=document.createElement('div');meta.className='meta';meta.textContent=fmt(m.ts);b.appendChild(meta);
+      if(m.steps&&m.steps.length){const st=document.createElement('div');st.className='meta';st.textContent='🔧 '+m.steps.join(' · ');b.appendChild(st)}
       row.append(av,b);box.appendChild(row);
     });
     box.scrollTop=box.scrollHeight;
   }
   function addTyping(){
     const row=document.createElement('div');row.className='msgRow bot';row.id='typing';
-    const av=document.createElement('div');av.className='avatar';av.textContent='H';
-    const b=document.createElement('div');b.className='bubble';b.innerHTML='<div class="typing"><i></i><i></i><i></i></div>';
+    const av=document.createElement('div');av.className='avatar';av.textContent='O';
+    const b=document.createElement('div');b.className='bubble';b.innerHTML='<div class="typing"><i></i><i></i><i></i></div><div class="trace" id="typingTrace"></div>';
     row.append(av,b);$('messages').appendChild(row);$('messages').scrollTop=$('messages').scrollHeight;
   }
   const removeTyping=()=>{const t=$('typing');if(t)t.remove()};
@@ -672,7 +794,7 @@
   }
 
   /* ---------- otak: memori + profil pengguna ---------- */
-  const MB='hermes_brain';
+  const MB='onapk_brain';
   function brain(){try{return JSON.parse(localStorage.getItem(MB))||{fakta:[],profil:{}}}catch(e){return{fakta:[],profil:{}}}}
   function saveBrain(b){try{localStorage.setItem(MB,JSON.stringify(b))}catch(e){}}
   function brainPrompt(){
@@ -848,7 +970,7 @@
     show('setup');renderSkills();renderBrain();renderProfiles();
     if(!profiles().length){
       const def={name:'Default',baseUrl:cfg().baseUrl||'',apiKey:cfg().apiKey||'',model:cfg().model||''};
-      saveProfiles([def]);localStorage.setItem('hermes_profile','Default');renderProfiles();
+      saveProfiles([def]);localStorage.setItem('onapk_profile','Default');renderProfiles();
     }
     if(c.provider)$('provider').value=c.provider;
     if(c.baseUrl&&c.apiKey)detectModels(false);
