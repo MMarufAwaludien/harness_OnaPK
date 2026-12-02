@@ -21,8 +21,10 @@ const localStorage = {
 };
 const cfg = () => ({ provider: 'openai', baseUrl: 'https://x/v1/', apiKey: 'k', model: 'm' });
 let sel = 'openai', sent = [], queue = [];
+let gagal429 = 0;
 const http = async (url, method, headers, body) => {
   sent.push({ url, method, headers, body });
+  if (gagal429) { gagal429--; throw new Error('HTTP 429 rate limit'); }
   if (!queue.length) throw new Error('panggilan tak terduga: ' + url);
   return queue.shift();
 };
@@ -84,7 +86,7 @@ const api = new Function('$', 'cfg', 'http', 'localStorage', 'skills', 'SK', 'sa
   const tc = JSON.stringify({ choices: [{ message: { tool_calls: [{ id: 'z', type: 'function', function: { name: 'calculate', arguments: '{"expr":"1+1"}' } }] } }] });
   queue = [tc, tc];
   r = await api.runAgentLoop(null, [{ role: 'user', content: 'x' }], { maxSteps: 2 });
-  ok(r.text.includes('Batas'), 'maxSteps menghentikan loop');
+  ok(/Batas|Berhenti/.test(r.text), 'loop berhenti saat limit/berulang');
 
   // web_fetch
   queue = ['<html><body><h1>Cuan</h1><script>alert(1)</script><p>Naik 12%</p></body></html>'];
@@ -92,6 +94,46 @@ const api = new Function('$', 'cfg', 'http', 'localStorage', 'skills', 'SK', 'sa
   let tolakUrl = false;
   try { await api.runTool('web_fetch', { url: 'file:///etc/passwd' }); } catch (e) { tolakUrl = true; }
   ok(tolakUrl, 'web_fetch hanya http(s)');
+
+  // tool baru: recall / todo / read_skill
+  api.saveBrain({ fakta: ['User suka kopi'], profil: { bahasa: 'Indonesia' } });
+  const rec = await api.runTool('recall', { query: 'kopi' });
+  ok(rec.includes('kopi') && !rec.includes('Indonesia'), 'recall filter kata kunci');
+  eq(await api.runTool('recall', {}).then(x => x.includes('bahasa')), true, 'recall tanpa query ikut profil');
+
+  await api.runTool('todo', { action: 'add', text: 'cek harga' });
+  await api.runTool('todo', { action: 'add', text: 'tulis laporan' });
+  await api.runTool('todo', { action: 'done', id: 1 });
+  const tl = await api.runTool('todo', { action: 'list' });
+  ok(tl.includes('[x] #1') && tl.includes('[ ] #2'), 'todo add/done/list');
+
+  ok((await api.runTool('read_skill', { name: 'deploy-apk' })).includes('# Deploy'), 'read_skill isi');
+  ok((await api.runTool('read_skill', { name: 'tidak-ada' })).includes('tidak ada'), 'read_skill tidak ada');
+
+  // deteksi pengulangan: tool + argumen sama 2x -> stop
+  sel = 'openai'; sent = [];
+  const ulang = JSON.stringify({ choices: [{ message: { tool_calls: [{ id: 'u', type: 'function', function: { name: 'calculate', arguments: '{"expr":"7*7"}' } }] } }] });
+  queue = [ulang, ulang];
+  r = await api.runAgentLoop(null, [{ role: 'user', content: 'x' }]);
+  ok(r.text.includes('Berhenti'), 'stop saat tool berulang');
+  eq(r.steps.length, 1, 'tool berulang hanya dieksekusi sekali');
+
+  // retry 429 sekali, run tidak mati
+  sel = 'openai'; sent = []; gagal429 = 1;
+  queue = [JSON.stringify({ choices: [{ message: { content: 'pulih setelah retry' } }] })];
+  r = await api.runAgentLoop(null, [{ role: 'user', content: 'x' }]);
+  eq(r.text, 'pulih setelah retry', 'retry 429 berhasil');
+  eq(sent.length, 2, '429 memicu satu percobaan ulang');
+
+  // SELESAI dibuang dari bubble
+  queue = [JSON.stringify({ choices: [{ message: { content: 'Ringkasan jadi.\nSELESAI: semua langkah tuntas' } }] })];
+  r = await api.runAgentLoop(null, [{ role: 'user', content: 'x' }]);
+  ok(!r.text.includes('SELESAI'), 'sentinel SELESAI tidak bocor ke bubble');
+
+  // regresi wiring: send() harus memanggil runAgentLoop
+  const sendBody = html.slice(html.indexOf('async function send('), html.indexOf('function autoGrow'));
+  ok(sendBody.includes('runAgentLoop'), 'send() memanggil runAgentLoop');
+  ok((html.match(/runAgentLoop\(/g) || []).length >= 2, 'runAgentLoop punya pemanggil');
 
   console.log('LULUS ' + n + ' cek agen');
 })();

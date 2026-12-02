@@ -33,8 +33,8 @@ APK debug dibangun otomatis oleh GitHub Actions pada setiap push ke `main`.
   | `remember` | Simpan fakta ke memori lintas sesi |
   | `save_skill` | Simpan prosedur sebagai skill |
 
-- **Memori lintas sesi** (`hermes_brain`): tiap 3 pesan pengguna, asisten mengekstrak fakta tahan lama + profil, lalu disuntik ke system prompt sesi berikutnya. Dapat diedit/dihapus dari panel Otak.
-- **Skill**: dibuat otomatis sekali per sesi (≥ 8 pesan) atau manual lewat tombol "Buat skill dari sesi ini"; bisa juga diimpor dari `SKILL.md` (raw.githubusercontent.com, github.com, gist). Hanya skill aktif yang masuk prompt, maks 30.000 karakter per skill.
+- **Memori lintas sesi** (`onapk_brain`): tiap 3 pesan pengguna, asisten mengekstrak fakta tahan lama + profil, lalu disuntik ke system prompt sesi berikutnya. Dapat diedit/dihapus dari panel Otak.
+- **Skill**: dibuat otomatis sekali per sesi (≥ 8 pesan) atau manual lewat tombol "Buat skill dari sesi ini"; bisa juga diimpor dari `SKILL.md` (raw.githubusercontent.com, github.com, gist). Hanya skill aktif yang masuk prompt, maks 40.000 karakter total untuk semua skill aktif.
 
 ---
 

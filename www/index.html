@@ -177,6 +177,10 @@
         <button class="btn ghost mini" onclick="newProfile()">+ Profil baru</button>
         <button class="btn ghost mini danger" onclick="deleteProfile()">Hapus profil</button>
       </div>
+      <div class="field" style="display:flex;align-items:center;gap:8px">
+        <input type="checkbox" id="agentOn" checked style="width:auto" onchange="localStorage.setItem('onapk_agent',this.checked?'1':'0')">
+        <label for="agentOn" style="margin:0">Mode agent (pakai tool, maks 8 langkah)</label>
+      </div>
       <div style="display:flex;gap:8px">
         <button class="btn ghost" style="flex:1" onclick="detectModels(true)">Deteksi</button>
         <button class="btn" style="flex:1" id="startBtn" onclick="startChat()" disabled>Mulai Chat</button>
@@ -236,7 +240,7 @@
         <button class="btn ghost" onclick="makeSkillNow()">Buat skill dari sesi ini</button>
         <div class="hint" id="skillStatus">Hanya sumber open source: raw.githubusercontent.com / github.com / gist.</div>
       </div>
-      <div class="hint">Skill aktif disuntik ke system prompt tiap kirim pesan. Maks 30.000 karakter per skill.</div>
+      <div class="hint">Skill aktif disuntik ke system prompt tiap kirim pesan. Maks 40.000 karakter total untuk semua skill aktif.</div>
     </div>
   </section>
 
@@ -381,14 +385,18 @@
 
 
   /* ---------- agen: tools + loop eksekusi ---------- */
-  const AGENT_PROMPT='Kamu OnaPK, asisten otonom di perangkat Android. Tools tersedia: web_fetch (data real-time dari URL), calculate (aritmatika pasti), notes (catatan lokal perangkat), remember (memori lintas sesi), save_skill (prosedur reusable). Panggil tool bila jawaban butuh data di luar pengetahuanmu, perhitungan pasti, atau penyimpanan permanen; jangan mengarang hasil tool. Setelah bukti cukup, jawab final ringkas dalam bahasa pengguna.';
+  const AGENT_PROMPT='Kamu OnaPK, agen di perangkat Android. Tools: web_fetch (data dari URL), calculate (aritmatika pasti), notes (catatan lokal), remember (simpan fakta ke memori), recall (baca memori), save_skill (simpan prosedur), read_skill (buka isi skill), todo (rencana langkah). Untuk tugas berlapis: tulis rencana bernomor dulu, kerjakan satu langkah per tool, perbarui todo. Jangan mengarang hasil tool. Bila tujuan tercapai, akhiri jawaban dengan baris "SELESAI: <ringkasan>". Bila tidak bisa maju, bilang terus terang apa yang menghalangi.';
   const TOOLS=[
     {name:'web_fetch',description:'Ambil teks dari URL http(s) publik. Untuk berita, harga, dokumentasi API.',parameters:{type:'object',properties:{url:{type:'string',description:'URL lengkap http(s)'},max_chars:{type:'integer',description:'batas karakter hasil, default 4000'}},required:['url']}},
     {name:'calculate',description:'Hitung ekspresi matematika (+ - * / % ** dan Math.*). Pakai ini, jangan hitung manual.',parameters:{type:'object',properties:{expr:{type:'string',description:'contoh: (1200*0.15)+Math.sqrt(81)'}},required:['expr']}},
     {name:'notes',description:'Catatan lokal perangkat. action=write|read|search.',parameters:{type:'object',properties:{action:{type:'string',enum:['write','read','search']},key:{type:'string'},text:{type:'string'},query:{type:'string'}},required:['action']}},
     {name:'remember',description:'Simpan fakta tahan lama tentang pengguna/proyek ke memori lintas sesi.',parameters:{type:'object',properties:{fact:{type:'string',description:'satu kalimat pendek'}},required:['fact']}},
-    {name:'save_skill',description:'Simpan prosedur yang bisa dipakai ulang sebagai skill aktif.',parameters:{type:'object',properties:{name:{type:'string'},content:{type:'string',description:'markdown ringkas, imperatif'}},required:['name','content']}}
+    {name:'save_skill',description:'Simpan prosedur yang bisa dipakai ulang sebagai skill aktif.',parameters:{type:'object',properties:{name:{type:'string'},content:{type:'string',description:'markdown ringkas, imperatif'}},required:['name','content']}},
+    {name:'recall',description:'Baca memori lintas sesi (fakta + profil) yang tersimpan. Read-only.',parameters:{type:'object',properties:{query:{type:'string',description:'kata kunci, kosongkan untuk semua'}},required:[]}},
+    {name:'todo',description:'Rencana langkah tugas. action=add|done|list|clear.',parameters:{type:'object',properties:{action:{type:'string',enum:['add','done','list','clear']},text:{type:'string'},id:{type:'integer'}},required:['action']}},
+    {name:'read_skill',description:'Buka isi satu skill tersimpan berdasarkan nama.',parameters:{type:'object',properties:{name:{type:'string'}},required:['name']}}
   ];
+  const FETCH_OK=new Set();
   const NOTES='onapk_notes';
   const notes=()=>{try{return JSON.parse(localStorage.getItem(NOTES))||{}}catch(e){return{}}};
   const saveNotes=n=>localStorage.setItem(NOTES,JSON.stringify(n));
@@ -412,6 +420,11 @@
     if(name==='web_fetch'){
       const u=String(args.url||'');
       if(!/^https?:\/\//i.test(u))throw new Error('URL harus http(s)');
+      const host=(u.replace(/^https?:\/\//i,'').split('/')[0]||u).toLowerCase();
+      if(!FETCH_OK.has(host)){
+        if(!(typeof confirm==='function'&&confirm('Ambil data dari '+host+' ?')))throw new Error('dibatalkan pengguna: '+host);
+        FETCH_OK.add(host);
+      }
       const cap=Math.min(Math.max(parseInt(args.max_chars,10)||4000,200),12000);
       return (stripHtml(await http(u,'GET',{},null))||'(kosong)').slice(0,cap);
     }
@@ -445,30 +458,94 @@
       localStorage.setItem(SK,JSON.stringify(all));
       return 'Skill aktif: '+nm;
     }
+    if(name==='recall'){
+      const q=String(args.query||'').toLowerCase();
+      const b=brain();
+      const f=(b.fakta||[]).slice(-40).filter(x=>!q||String(x).toLowerCase().includes(q));
+      const p=Object.entries(b.profil||{}).filter(([k,v])=>!q||k.toLowerCase().includes(q)||String(v).toLowerCase().includes(q));
+      if(!f.length&&!p.length)return '(memori kosong atau tidak ada yang cocok)';
+      return (p.map(([k,v])=>'- '+k+': '+v).join('\n')+(p.length&&f.length?'\n':'')+f.map(x=>'- '+x).join('\n')).slice(0,3000);
+    }
+    if(name==='todo'){
+      const list=()=>{try{return JSON.parse(localStorage.getItem('onapk_todo'))||[]}catch(e){return[]}};
+      const save=l=>localStorage.setItem('onapk_todo',JSON.stringify(l));
+      const l=list();
+      if(args.action==='add'){
+        const t=String(args.text||'').trim();if(!t)throw new Error('text kosong');
+        const it={id:(l.length?l[l.length-1].id:0)+1,text:t.slice(0,200),done:false};l.push(it);save(l);
+        return 'Todo #'+it.id+': '+it.text;
+      }
+      if(args.action==='done'){
+        const it=l.find(x=>x.id===parseInt(args.id,10));
+        if(!it)throw new Error('id tidak ada');
+        it.done=true;save(l);return 'Selesai #'+it.id+': '+it.text;
+      }
+      if(args.action==='clear'){save([]);return 'Todo dikosongkan.'}
+      if(!l.length)return '(todo kosong)';
+      return l.map(x=>(x.done?'[x] ':'[ ] ')+'#'+x.id+' '+x.text).join('\n').slice(0,2000);
+    }
+    if(name==='read_skill'){
+      const nm=String(args.name||'').toLowerCase().trim();
+      const s=skills().find(x=>x.name===nm);
+      if(!s)return 'Skill tidak ada: '+(nm||'(kosong)');
+      return ('## '+s.name+'\n'+(s.content||'')).slice(0,8000);
+    }
     throw new Error('tool tidak dikenal: '+name);
   }
   const toolErr=e=>'ERROR: '+String((e&&e.message)||e).slice(0,300);
+  const RUN_CK='onapk_run';
+  const endText=t=>String(t||'').replace(/SELESAI:\s*/i,'').trim();
+  async function postRetry(url,body,hdrs){
+    try{return await http(url,'POST',hdrs,body)}
+    catch(e){
+      if(!/HTTP 429|HTTP 5\d\d|rate limit/i.test(String((e&&e.message)||e)))throw e;
+      await new Promise(r=>setTimeout(r,2000));
+      return http(url,'POST',hdrs,body);
+    }
+  }
+  function saveRun(msgs,step){
+    try{
+      const slim=msgs.slice(-12).map(m=>{
+        const c=typeof m.content==='string'?m.content.slice(0,2000):m.content;
+        return {role:m.role,content:c,tool_calls:m.tool_calls,tool_call_id:m.tool_call_id};
+      });
+      localStorage.setItem(RUN_CK,JSON.stringify({msgs:slim,step,ts:Date.now()}));
+      localStorage.removeItem(RUN_CK+'_fail');
+    }catch(e){try{localStorage.setItem(RUN_CK+'_fail','1')}catch(_){}}
+  }
+  const runFail=()=>{try{return localStorage.getItem(RUN_CK+'_fail')==='1'}catch(e){return false}};
   async function runAgentLoop(system,messages,opt){
-    const o=opt||{},maxSteps=o.maxSteps||5,onStep=o.onStep||function(){};
+    const o=opt||{},maxSteps=o.maxSteps||8,onStep=o.onStep||function(){};
     const c=cfg(),base=(c.baseUrl||'').replace(/\/+$/,''),anth=provider()==='anthropic';
     const msgs=messages.map(m=>({role:m.role,content:m.content}));
-    const used=[];
+    const used=[],seen=new Set();let total=0;
+    const pakai=(call,out)=>{
+      const key=call.name+'|'+JSON.stringify(call.args||{});
+      if(seen.has(key))return '⚠️ Berhenti: '+call.name+' dipanggil 2× dengan argumen sama — tidak ada kemajuan.';
+      seen.add(key);
+      const room=Math.max(0,30000-total);
+      if(room<=0)return '⚠️ Berhenti: anggaran hasil tool 30.000 karakter habis.';
+      total+=Math.min(out.length,room);
+      return null;
+    };
     for(let step=0;step<maxSteps;step++){
       onStep(step?'Langkah '+(step+1)+'/'+maxSteps+'…':'Menghubungi model…');
+      saveRun(msgs,step);
       if(anth){
         const body={model:c.model,max_tokens:2048,
           tools:TOOLS.map(t=>({name:t.name,description:t.description,input_schema:t.parameters})),
           messages:msgs.map(m=>({role:m.role,content:typeof m.content==='string'?m.content:(m.content.some(b=>b.type==='tool_use'||b.type==='tool_result')?m.content:anthropicParts(m.content))}))};
         if(system)body.system=system;
-        const j=JSON.parse(await http(base+'/messages','POST',{...headers(c),'anthropic-dangerous-direct-browser-access':'true'},body));
+        const j=JSON.parse(await postRetry(base+'/messages',body,{...headers(c),'anthropic-dangerous-direct-browser-access':'true'}));
         const blocks=j.content||[];
         const text=blocks.filter(b=>b.type==='text').map(b=>b.text||'').join('').trim();
         const calls=blocks.filter(b=>b.type==='tool_use').map(b=>({id:b.id,name:b.name,args:b.input||{}}));
-        if(!calls.length)return{text:text||'(kosong)',steps:used};
+        if(!calls.length)return{text:endText(text)||'(kosong)',steps:used};
         msgs.push({role:'assistant',content:blocks});
         const results=[];
         for(const call of calls){
           let out;try{out=String(await runTool(call.name,call.args,onStep))}catch(e){out=toolErr(e)}
+          const stop=pakai(call,out);if(stop)return{text:stop,steps:used};
           used.push(call.name);
           results.push({type:'tool_result',tool_use_id:call.id,content:out.slice(0,8000)});
         }
@@ -481,10 +558,11 @@
       const j=JSON.parse(await http(base+'/chat/completions','POST',headers(c),payload));
       const m=(j.choices&&j.choices[0]&&j.choices[0].message)||{};
       const calls=(m.tool_calls||[]).map(t=>({id:t.id,name:(t.function&&t.function.name)||'',args:(function(){try{return JSON.parse((t.function&&t.function.arguments)||'{}')}catch(e){return{}}})()}));
-      if(!calls.length)return{text:String(m.content||'').trim()||'(kosong)',steps:used};
+      if(!calls.length)return{text:endText(m.content)||'(kosong)',steps:used};
       msgs.push({role:'assistant',content:m.content||'',tool_calls:m.tool_calls});
       for(const call of calls){
         let out;try{out=String(await runTool(call.name,call.args,onStep))}catch(e){out=toolErr(e)}
+        const stop=pakai(call,out);if(stop)return{text:stop,steps:used};
         used.push(call.name);
         msgs.push({role:'tool',tool_call_id:call.id,content:out.slice(0,8000)});
       }
@@ -905,7 +983,13 @@
     try{
       const msgs=s.messages.slice(-30).map(toApiMsg);
       const sys=[brainPrompt(),skillsPrompt()].filter(Boolean).join('\n\n');
-      const content=await chatOnce(sys||null,msgs);
+      const agen=localStorage.getItem('onapk_agent')!=='0';
+      let content;
+      if(agen){
+        const r=await runAgentLoop([AGENT_PROMPT,sys].filter(Boolean).join('\n\n'),msgs,{maxSteps:8,onStep:t=>detail(t)});
+        content=r.text;
+        detail('langkah '+(r.steps.length||0)+(r.steps.length?' · '+r.steps.join(', '):' · tanpa tool')+(runFail()?' · checkpoint gagal':''));
+      }else content=await chatOnce(sys||null,msgs);
       s.messages.push({role:'assistant',content,ts:Date.now()});
     }catch(e){
       s.messages.push({role:'assistant',content:'❌ '+e.message+(inApk()?'':'\n(browser: CORS diblokir — coba di APK)'),error:true,ts:Date.now()});
